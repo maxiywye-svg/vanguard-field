@@ -143,6 +143,88 @@ async function verifyCfSessionToken(token, secret) {
   }
 }
 
+const PBKDF2_ITERS = 65000;
+const RECOVERY_ALPHA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+function randomHex(byteLen = 12) {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");
+  return out;
+}
+
+async function hashPassword(password) {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const keyMat = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(String(password || "")),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: PBKDF2_ITERS, hash: "SHA-256" },
+    keyMat,
+    256
+  );
+  return `v8p$${PBKDF2_ITERS}$${b64UrlEncode(salt)}$${b64UrlEncode(new Uint8Array(bits))}`;
+}
+
+async function verifyPassword(password, stored) {
+  if (!password || typeof stored !== "string" || !stored.startsWith("v8p$")) return false;
+  const parts = stored.split("$");
+  if (parts.length !== 4) return false;
+  const iters = Number(parts[1]) || PBKDF2_ITERS;
+  if (iters < 10000 || iters > 200000) return false;
+  try {
+    const salt = b64UrlDecode(parts[2]);
+    const expected = b64UrlDecode(parts[3]);
+    const keyMat = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(String(password)),
+      "PBKDF2",
+      false,
+      ["deriveBits"]
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt, iterations: iters, hash: "SHA-256" },
+      keyMat,
+      expected.length * 8
+    );
+    const actual = new Uint8Array(bits);
+    if (actual.length !== expected.length) return false;
+    let diff = 0;
+    for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
+async function hashRecoveryCode(raw) {
+  const norm = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (norm.length < 6) return "";
+  const data = new TextEncoder().encode(`vf-v8-rcode:${norm}`);
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  return b64UrlEncode(new Uint8Array(hash));
+}
+
+function generateRecoveryCodes(count = 6) {
+  const out = [];
+  const rnd = new Uint8Array(8);
+  for (let i = 0; i < count; i++) {
+    crypto.getRandomValues(rnd);
+    let a = "";
+    let b = "";
+    for (let j = 0; j < 4; j++) a += RECOVERY_ALPHA[rnd[j] % RECOVERY_ALPHA.length];
+    for (let j = 4; j < 8; j++) b += RECOVERY_ALPHA[rnd[j] % RECOVERY_ALPHA.length];
+    out.push(`${a}-${b}`);
+  }
+  return out;
+}
+
 async function getFirebasePublicKey(kid) {
   const now = Date.now();
   if (_jwksCache.expiresAt > now && _jwksCache.keys.has(kid)) {
@@ -352,12 +434,31 @@ export class MatchRoom extends DurableObject {
           updated_at INTEGER NOT NULL
         )
       `);
-      // Safe idempotent column migrations for Cloudflare Social backend
+      // Safe idempotent column migrations for Cloudflare Social & V8 Auth backend
       try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN username_lower TEXT NOT NULL DEFAULT ''"); } catch { /* exists */ }
       try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN status TEXT NOT NULL DEFAULT 'online'"); } catch { /* exists */ }
       try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN current_match TEXT DEFAULT NULL"); } catch { /* exists */ }
+      try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''"); } catch { /* exists */ }
+      try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN recovery_email TEXT NOT NULL DEFAULT ''"); } catch { /* exists */ }
+      try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0"); } catch { /* exists */ }
+      try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN device_id TEXT NOT NULL DEFAULT ''"); } catch { /* exists */ }
+      try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN ip_hash TEXT NOT NULL DEFAULT ''"); } catch { /* exists */ }
+      try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0"); } catch { /* exists */ }
       this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_profiles_uname ON user_profiles(username_lower)");
       this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_profiles_fcode ON user_profiles(friend_code)");
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_profiles_dev ON user_profiles(device_id)");
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_profiles_ip ON user_profiles(ip_hash)");
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_profiles_remail ON user_profiles(recovery_email)");
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS recovery_codes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          uid TEXT NOT NULL,
+          code_hash TEXT NOT NULL,
+          used INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        )
+      `);
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_rcodes_uid ON recovery_codes(uid, used)");
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS friend_requests (
           id TEXT PRIMARY KEY,
@@ -437,15 +538,14 @@ export class MatchRoom extends DurableObject {
     };
   }
 
-  _upsertProfile(uid, usernameRaw, friendCodeRaw, emailHash) {
+  _upsertProfile(uid, usernameRaw, friendCodeRaw, emailHash, verifiedEmail = "") {
     const existing = this.ctx.storage.sql
-      .exec("SELECT uid, username, friend_code, status, current_match FROM user_profiles WHERE uid = ?", uid)
+      .exec("SELECT uid, username, friend_code, status, current_match, password_hash, recovery_email, email_verified, device_id, ip_hash, created_at FROM user_profiles WHERE uid = ?", uid)
       .toArray()[0];
     const cleanName = String(usernameRaw || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16);
     let username = existing
       ? existing.username
       : (USERNAME_RE.test(cleanName) ? cleanName : `Op${uid.slice(0, 5)}`);
-    // Ensure unique username_lower on first creation
     if (!existing) {
       const taken = this.ctx.storage.sql
         .exec("SELECT uid FROM user_profiles WHERE username_lower = ? AND uid != ?", username.toLowerCase(), uid)
@@ -467,16 +567,273 @@ export class MatchRoom extends DurableObject {
       }
     }
     const nowMs = Date.now();
+    const recEmail = verifiedEmail ? verifiedEmail.trim().toLowerCase() : (existing ? (existing.recovery_email || "") : "");
+    const eVer = verifiedEmail ? 1 : (existing ? Number(existing.email_verified || 0) : 0);
+    const pHash = existing ? (existing.password_hash || "") : "";
+    const devId = existing ? (existing.device_id || "") : "";
+    const ipH = existing ? (existing.ip_hash || "") : "";
+    const createdAt = existing && existing.created_at ? Number(existing.created_at) : nowMs;
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO user_profiles (uid, username, username_lower, friend_code, email_hash, status, current_match, updated_at) VALUES (?, ?, ?, ?, ?, 'online', NULL, ?)",
+      "INSERT OR REPLACE INTO user_profiles (uid, username, username_lower, friend_code, email_hash, status, current_match, updated_at, password_hash, recovery_email, email_verified, device_id, ip_hash, created_at) VALUES (?, ?, ?, ?, ?, 'online', NULL, ?, ?, ?, ?, ?, ?, ?)",
       uid,
       username,
       username.toLowerCase(),
       friendCode,
       emailHash || "",
-      nowMs
+      nowMs,
+      pHash,
+      recEmail,
+      eVer,
+      devId,
+      ipH,
+      createdAt
     );
-    return { uid, username, friendCode, status: "online", currentMatch: null, updatedAt: nowMs };
+    return { uid, username, friendCode, status: "online", currentMatch: null, recoveryEmail: recEmail, emailVerified: eVer === 1, updatedAt: nowMs };
+  }
+
+  _countUnusedRecoveryCodes(uid) {
+    const row = this.ctx.storage.sql
+      .exec("SELECT COUNT(*) AS cnt FROM recovery_codes WHERE uid = ? AND used = 0", uid)
+      .toArray()[0];
+    return row ? Number(row.cnt || 0) : 0;
+  }
+
+  async _v8Register(usernameRaw, passwordRaw, deviceIdRaw, ipHashRaw) {
+    const clean = String(usernameRaw || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16);
+    if (!USERNAME_RE.test(clean)) {
+      return { ok: false, status: 400, error: "invalid_username", message: "El usuario debe tener 3 a 16 letras, números, _ o -." };
+    }
+    const pass = String(passwordRaw || "");
+    if (pass.length < 6 || pass.length > 64) {
+      return { ok: false, status: 400, error: "weak_password", message: "La contraseña debe tener entre 6 y 64 caracteres." };
+    }
+    const devId = sanitizeClientId(deviceIdRaw || "");
+    const ipHash = String(ipHashRaw || "").slice(0, 32);
+
+    // Enforce maximum 2 accounts per device OR IP
+    if (devId) {
+      const devCnt = this.ctx.storage.sql
+        .exec("SELECT COUNT(*) AS cnt FROM user_profiles WHERE device_id = ?", devId)
+        .toArray()[0];
+      if (devCnt && Number(devCnt.cnt) >= 2) {
+        return { ok: false, status: 403, error: "account_limit", message: "Límite alcanzado: solo puedes crear un máximo de 2 cuentas." };
+      }
+    }
+    if (ipHash) {
+      const ipCnt = this.ctx.storage.sql
+        .exec("SELECT COUNT(*) AS cnt FROM user_profiles WHERE ip_hash = ?", ipHash)
+        .toArray()[0];
+      if (ipCnt && Number(ipCnt.cnt) >= 2) {
+        return { ok: false, status: 403, error: "account_limit", message: "Límite alcanzado: solo se permiten hasta 2 cuentas desde esta conexión." };
+      }
+    }
+
+    const lower = clean.toLowerCase();
+    const taken = this.ctx.storage.sql
+      .exec("SELECT uid FROM user_profiles WHERE username_lower = ?", lower)
+      .toArray()[0];
+    if (taken) {
+      return { ok: false, status: 409, error: "username_taken", message: "Ese nombre ya está ocupado por otro jugador. Elige otro." };
+    }
+
+    const uid = `cf_${randomHex(10)}`;
+    let friendCode = makeFriendCode();
+    for (let i = 0; i < 5; i++) {
+      const fcTaken = this.ctx.storage.sql
+        .exec("SELECT uid FROM user_profiles WHERE friend_code = ?", friendCode)
+        .toArray()[0];
+      if (!fcTaken) break;
+      friendCode = makeFriendCode();
+    }
+    const passwordHash = await hashPassword(pass);
+    const nowMs = Date.now();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO user_profiles (uid, username, username_lower, friend_code, email_hash, status, current_match, updated_at, password_hash, recovery_email, email_verified, device_id, ip_hash, created_at) VALUES (?, ?, ?, ?, '', 'online', NULL, ?, ?, '', 0, ?, ?, ?)",
+      uid, clean, lower, friendCode, nowMs, passwordHash, devId, ipHash, nowMs
+    );
+    return {
+      ok: true,
+      uid,
+      recoveryEmail: "",
+      emailVerified: false,
+      profile: { uid, username: clean, friendCode, status: "online", currentMatch: null, recoveryEmail: "", emailVerified: false, recoveryCodesLeft: 0 }
+    };
+  }
+
+  async _v8Login(identifierRaw, passwordRaw) {
+    const idRaw = String(identifierRaw || "").trim();
+    const pass = String(passwordRaw || "");
+    if (!idRaw || !pass) {
+      return { ok: false, status: 400, error: "missing_fields", message: "Ingresa tu usuario y contraseña." };
+    }
+    let row = null;
+    if (idRaw.includes("@")) {
+      row = this.ctx.storage.sql
+        .exec("SELECT uid, username, friend_code, password_hash, recovery_email, email_verified FROM user_profiles WHERE recovery_email = ?", idRaw.toLowerCase())
+        .toArray()[0];
+    } else {
+      const lower = idRaw.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16).toLowerCase();
+      row = this.ctx.storage.sql
+        .exec("SELECT uid, username, friend_code, password_hash, recovery_email, email_verified FROM user_profiles WHERE username_lower = ?", lower)
+        .toArray()[0];
+    }
+    if (!row || !row.password_hash) {
+      return { ok: false, status: 401, error: "invalid_credentials", message: "Usuario o contraseña incorrectos." };
+    }
+    const valid = await verifyPassword(pass, row.password_hash);
+    if (!valid) {
+      return { ok: false, status: 401, error: "invalid_credentials", message: "Usuario o contraseña incorrectos." };
+    }
+    const nowMs = Date.now();
+    this.ctx.storage.sql.exec("UPDATE user_profiles SET status = 'online', updated_at = ? WHERE uid = ?", nowMs, row.uid);
+    const codesLeft = this._countUnusedRecoveryCodes(row.uid);
+    return {
+      ok: true,
+      uid: row.uid,
+      recoveryEmail: row.recovery_email || "",
+      emailVerified: Number(row.email_verified || 0) === 1,
+      profile: {
+        uid: row.uid,
+        username: row.username,
+        friendCode: row.friend_code,
+        status: "online",
+        currentMatch: null,
+        recoveryEmail: row.recovery_email || "",
+        emailVerified: Number(row.email_verified || 0) === 1,
+        recoveryCodesLeft: codesLeft
+      }
+    };
+  }
+
+  _v8GetAccount(uid) {
+    const row = this.ctx.storage.sql
+      .exec("SELECT uid, username, friend_code, status, current_match, recovery_email, email_verified, password_hash FROM user_profiles WHERE uid = ?", uid)
+      .toArray()[0];
+    if (!row) return { ok: false, status: 404, error: "not_found" };
+    let currentMatch = null;
+    if (row.current_match) {
+      try { currentMatch = JSON.parse(row.current_match); } catch { currentMatch = null; }
+    }
+    const codesLeft = this._countUnusedRecoveryCodes(uid);
+    return {
+      ok: true,
+      uid: row.uid,
+      recoveryEmail: row.recovery_email || "",
+      emailVerified: Number(row.email_verified || 0) === 1,
+      hasPassword: Boolean(row.password_hash),
+      profile: {
+        uid: row.uid,
+        username: row.username,
+        friendCode: row.friend_code,
+        status: row.status || "online",
+        currentMatch,
+        recoveryEmail: row.recovery_email || "",
+        emailVerified: Number(row.email_verified || 0) === 1,
+        recoveryCodesLeft: codesLeft
+      }
+    };
+  }
+
+  async _v8SetRecoveryEmail(uid, emailRaw, verifiedFlag) {
+    const email = String(emailRaw || "").trim().toLowerCase().slice(0, 96);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      return { ok: false, status: 400, message: "Ingresa un correo electrónico válido." };
+    }
+    const taken = this.ctx.storage.sql
+      .exec("SELECT uid FROM user_profiles WHERE recovery_email = ? AND uid != ?", email, uid)
+      .toArray()[0];
+    if (taken) {
+      return { ok: false, status: 409, message: "Ese correo ya está vinculado a otra cuenta." };
+    }
+    const eHash = await sha256Hex16(email);
+    const eVer = verifiedFlag ? 1 : 0;
+    this.ctx.storage.sql.exec(
+      "UPDATE user_profiles SET recovery_email = ?, email_hash = ?, email_verified = ?, updated_at = ? WHERE uid = ?",
+      email, eHash, eVer, Date.now(), uid
+    );
+    return {
+      ok: true,
+      recoveryEmail: email,
+      emailVerified: eVer === 1,
+      message: eVer === 1 ? "Correo de recuperación verificado y guardado." : "Correo de recuperación guardado."
+    };
+  }
+
+  async _v8ChangePassword(uid, currentPasswordRaw, newPasswordRaw) {
+    const newPass = String(newPasswordRaw || "");
+    if (newPass.length < 6 || newPass.length > 64) {
+      return { ok: false, status: 400, message: "La nueva contraseña debe tener entre 6 y 64 caracteres." };
+    }
+    const row = this.ctx.storage.sql
+      .exec("SELECT password_hash FROM user_profiles WHERE uid = ?", uid)
+      .toArray()[0];
+    if (!row) return { ok: false, status: 404, message: "Cuenta no encontrada." };
+    if (row.password_hash) {
+      const ok = await verifyPassword(String(currentPasswordRaw || ""), row.password_hash);
+      if (!ok) {
+        return { ok: false, status: 401, message: "La contraseña actual es incorrecta." };
+      }
+    }
+    const nextHash = await hashPassword(newPass);
+    this.ctx.storage.sql.exec(
+      "UPDATE user_profiles SET password_hash = ?, updated_at = ? WHERE uid = ?",
+      nextHash, Date.now(), uid
+    );
+    return { ok: true, message: "Contraseña actualizada correctamente." };
+  }
+
+  async _v8GenerateRecoveryCodes(uid) {
+    const exists = this.ctx.storage.sql
+      .exec("SELECT uid FROM user_profiles WHERE uid = ?", uid)
+      .toArray()[0];
+    if (!exists) return { ok: false, status: 404, message: "Cuenta no encontrada." };
+    this.ctx.storage.sql.exec("DELETE FROM recovery_codes WHERE uid = ?", uid);
+    const codes = generateRecoveryCodes(6);
+    const nowMs = Date.now();
+    for (const c of codes) {
+      const h = await hashRecoveryCode(c);
+      this.ctx.storage.sql.exec(
+        "INSERT INTO recovery_codes (uid, code_hash, used, created_at) VALUES (?, ?, 0, ?)",
+        uid, h, nowMs
+      );
+    }
+    return { ok: true, codes, recoveryCodesLeft: codes.length, message: "Se generaron 6 códigos de recuperación de un solo uso." };
+  }
+
+  async _v8RecoverPassword(identifierRaw, recoveryCodeRaw, newPasswordRaw) {
+    const idRaw = String(identifierRaw || "").trim();
+    const newPass = String(newPasswordRaw || "");
+    if (!idRaw || !recoveryCodeRaw || newPass.length < 6 || newPass.length > 64) {
+      return { ok: false, status: 400, message: "Completa usuario, código de recuperación y nueva contraseña (mín. 6 caracteres)." };
+    }
+    let row = null;
+    if (idRaw.includes("@")) {
+      row = this.ctx.storage.sql
+        .exec("SELECT uid, username FROM user_profiles WHERE recovery_email = ?", idRaw.toLowerCase())
+        .toArray()[0];
+    } else {
+      const lower = idRaw.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16).toLowerCase();
+      row = this.ctx.storage.sql
+        .exec("SELECT uid, username FROM user_profiles WHERE username_lower = ?", lower)
+        .toArray()[0];
+    }
+    if (!row) {
+      return { ok: false, status: 401, message: "Usuario o código de recuperación inválido." };
+    }
+    const cHash = await hashRecoveryCode(recoveryCodeRaw);
+    if (!cHash) {
+      return { ok: false, status: 401, message: "Código de recuperación inválido." };
+    }
+    const codeRow = this.ctx.storage.sql
+      .exec("SELECT id FROM recovery_codes WHERE uid = ? AND code_hash = ? AND used = 0 LIMIT 1", row.uid, cHash)
+      .toArray()[0];
+    if (!codeRow) {
+      return { ok: false, status: 401, message: "Código de recuperación incorrecto o ya utilizado." };
+    }
+    const nextHash = await hashPassword(newPass);
+    this.ctx.storage.sql.exec("UPDATE recovery_codes SET used = 1 WHERE id = ?", codeRow.id);
+    this.ctx.storage.sql.exec("UPDATE user_profiles SET password_hash = ?, updated_at = ? WHERE uid = ?", nextHash, Date.now(), row.uid);
+    return { ok: true, message: `Contraseña restablecida para ${row.username}. Ya puedes iniciar sesión.` };
   }
 
   _socialSync(uid) {
@@ -907,18 +1264,50 @@ export class MatchRoom extends DurableObject {
           return Response.json({ ok: true, ...rec });
         }
       }
-      if (url.pathname === "/__auth/profile" && request.method === "POST") {
-        const body = await request.json().catch(() => ({}));
-        if (!body || typeof body.uid !== "string" || body.uid.length < 4) {
-          return Response.json({ ok: false }, { status: 400 });
+      if (url.pathname.startsWith("/__auth/")) {
+        const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
+        if (url.pathname === "/__auth/profile" && request.method === "POST") {
+          if (!body || typeof body.uid !== "string" || body.uid.length < 4) {
+            return Response.json({ ok: false }, { status: 400 });
+          }
+          const profile = this._upsertProfile(
+            body.uid.slice(0, 128),
+            body.username || "",
+            body.friendCode || "",
+            body.emailHash || "",
+            body.verifiedEmail || ""
+          );
+          return Response.json({ ok: true, profile });
         }
-        const profile = this._upsertProfile(
-          body.uid.slice(0, 128),
-          body.username || "",
-          body.friendCode || "",
-          body.emailHash || ""
-        );
-        return Response.json({ ok: true, profile });
+        if (url.pathname === "/__auth/register" && request.method === "POST") {
+          const res = await this._v8Register(body.username, body.password, body.deviceId, body.ipHash);
+          return Response.json(res, { status: res.status || (res.ok ? 200 : 400) });
+        }
+        if (url.pathname === "/__auth/login" && request.method === "POST") {
+          const res = await this._v8Login(body.username, body.password);
+          return Response.json(res, { status: res.status || (res.ok ? 200 : 401) });
+        }
+        if (url.pathname === "/__auth/recover" && request.method === "POST") {
+          const res = await this._v8RecoverPassword(body.username, body.recoveryCode, body.newPassword);
+          return Response.json(res, { status: res.status || (res.ok ? 200 : 400) });
+        }
+        if (url.pathname === "/__auth/me") {
+          const uid = String(url.searchParams.get("uid") || body.uid || "").slice(0, 128);
+          const res = this._v8GetAccount(uid);
+          return Response.json(res, { status: res.status || (res.ok ? 200 : 404) });
+        }
+        if (url.pathname === "/__auth/security/email" && request.method === "POST") {
+          const res = await this._v8SetRecoveryEmail(String(body.uid || "").slice(0, 128), body.email, Boolean(body.emailVerified));
+          return Response.json(res, { status: res.status || (res.ok ? 200 : 400) });
+        }
+        if (url.pathname === "/__auth/security/password" && request.method === "POST") {
+          const res = await this._v8ChangePassword(String(body.uid || "").slice(0, 128), body.currentPassword, body.newPassword);
+          return Response.json(res, { status: res.status || (res.ok ? 200 : 400) });
+        }
+        if (url.pathname === "/__auth/security/recovery-codes" && request.method === "POST") {
+          const res = await this._v8GenerateRecoveryCodes(String(body.uid || "").slice(0, 128));
+          return Response.json(res, { status: res.status || (res.ok ? 200 : 400) });
+        }
       }
       if (url.pathname.startsWith("/__social/")) {
         const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
@@ -1235,7 +1624,8 @@ export default {
             uid: verified.uid,
             username: body.username || verified.name || "",
             friendCode: body.friendCode || "",
-            emailHash
+            emailHash,
+            verifiedEmail: verified.email || ""
           })
         });
         if (pRes.ok) {
@@ -1262,6 +1652,161 @@ export default {
         },
         { headers }
       );
+    }
+
+    // Native Cloudflare V8 Auth & Security Endpoints (/auth/register, /auth/login, /auth/recover, /auth/me, /auth/security/*)
+    if (url.pathname.startsWith("/auth/")) {
+      const origin = request.headers.get("Origin") || "";
+      if (!isAllowedOrigin(origin, env)) {
+        return Response.json({ ok: false, error: "Forbidden origin" }, { status: 403, headers });
+      }
+      const authStub = env.MATCH_ROOMS.getByName(AUTH_STORE_DO_NAME);
+
+      if (url.pathname === "/auth/me" && request.method === "GET") {
+        const authHeader = request.headers.get("Authorization") || "";
+        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        const session = env.SESSION_SIGNING_SECRET
+          ? await verifyCfSessionToken(token, env.SESSION_SIGNING_SECRET)
+          : null;
+        if (!session || typeof session.uid !== "string" || session.uid.length < 4) {
+          return Response.json({ ok: false, error: "unauthorized" }, { status: 401, headers });
+        }
+        const res = await authStub.fetch(`https://internal/__auth/me?uid=${encodeURIComponent(session.uid)}`);
+        const data = await res.json();
+        if (!data || !data.ok) return Response.json({ ok: false, error: "not_found" }, { status: 401, headers });
+        const elevated = Boolean(data.emailVerified && isElevatedEmail(data.recoveryEmail, env));
+        const expSec = Math.floor(Date.now() / 1000) + CF_SESSION_TTL_SEC;
+        const freshToken = env.SESSION_SIGNING_SECRET
+          ? await signCfSessionToken({ uid: data.uid, exp: expSec, r: elevated ? 1 : 0 }, env.SESSION_SIGNING_SECRET)
+          : token;
+        return Response.json(
+          { ok: true, uid: data.uid, sandbox: elevated, crown: elevated, cfToken: freshToken, profile: data.profile, hasPassword: data.hasPassword },
+          { headers }
+        );
+      }
+
+      if (request.method !== "POST") {
+        return Response.json({ ok: false, error: "Method not allowed" }, { status: 405, headers: { ...headers, Allow: "GET, POST, OPTIONS" } });
+      }
+      const rawBody = await request.text();
+      if (!rawBody || rawBody.length > MAX_AUTH_BODY_BYTES) {
+        return Response.json({ ok: false, error: "Invalid payload" }, { status: 400, headers });
+      }
+      let body;
+      try { body = JSON.parse(rawBody); } catch {
+        return Response.json({ ok: false, error: "Invalid JSON" }, { status: 400, headers });
+      }
+
+      if (url.pathname === "/auth/register") {
+        const ipHash = await sha256Hex16(clientIp);
+        const res = await authStub.fetch("https://internal/__auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: body.username || "",
+            password: body.password || "",
+            deviceId: body.deviceId || "",
+            ipHash
+          })
+        });
+        const data = await res.json();
+        if (!data || !data.ok) {
+          return Response.json(data || { ok: false, message: "No se pudo crear la cuenta." }, { status: res.status, headers });
+        }
+        const expSec = Math.floor(Date.now() / 1000) + CF_SESSION_TTL_SEC;
+        const cfToken = env.SESSION_SIGNING_SECRET
+          ? await signCfSessionToken({ uid: data.uid, exp: expSec, r: 0 }, env.SESSION_SIGNING_SECRET)
+          : "";
+        return Response.json({ ok: true, uid: data.uid, sandbox: false, crown: false, cfToken, profile: data.profile }, { headers });
+      }
+
+      if (url.pathname === "/auth/login") {
+        const res = await authStub.fetch("https://internal/__auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: body.username || "", password: body.password || "" })
+        });
+        const data = await res.json();
+        if (!data || !data.ok) {
+          return Response.json(data || { ok: false, message: "Usuario o contraseña incorrectos." }, { status: res.status, headers });
+        }
+        const elevated = Boolean(data.emailVerified && isElevatedEmail(data.recoveryEmail, env));
+        const expSec = Math.floor(Date.now() / 1000) + CF_SESSION_TTL_SEC;
+        const cfToken = env.SESSION_SIGNING_SECRET
+          ? await signCfSessionToken({ uid: data.uid, exp: expSec, r: elevated ? 1 : 0 }, env.SESSION_SIGNING_SECRET)
+          : "";
+        return Response.json({ ok: true, uid: data.uid, sandbox: elevated, crown: elevated, cfToken, profile: data.profile }, { headers });
+      }
+
+      if (url.pathname === "/auth/recover") {
+        const res = await authStub.fetch("https://internal/__auth/recover", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: body.username || "",
+            recoveryCode: body.recoveryCode || "",
+            newPassword: body.newPassword || ""
+          })
+        });
+        const data = await res.json();
+        return Response.json(data, { status: res.status, headers });
+      }
+
+      // Authenticated Security Routes (/auth/security/*)
+      if (url.pathname.startsWith("/auth/security/")) {
+        const authHeader = request.headers.get("Authorization") || "";
+        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        const session = env.SESSION_SIGNING_SECRET
+          ? await verifyCfSessionToken(token, env.SESSION_SIGNING_SECRET)
+          : null;
+        if (!session || typeof session.uid !== "string" || session.uid.length < 4) {
+          return Response.json({ ok: false, error: "unauthorized" }, { status: 401, headers });
+        }
+        if (url.pathname === "/auth/security/email") {
+          let emailToSave = String(body.email || "").trim().toLowerCase();
+          let emailVerified = false;
+          if (body.firebaseIdToken) {
+            const projectId = String(env.FIREBASE_PROJECT_ID || "").trim();
+            const verified = await verifyFirebaseIdToken(body.firebaseIdToken, projectId);
+            if (verified.ok && verified.email) {
+              emailToSave = verified.email;
+              emailVerified = true;
+            }
+          }
+          const res = await authStub.fetch("https://internal/__auth/security/email", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ uid: session.uid, email: emailToSave, emailVerified })
+          });
+          const data = await res.json();
+          if (!data || !data.ok) return Response.json(data, { status: res.status, headers });
+          const elevated = Boolean(data.emailVerified && isElevatedEmail(data.recoveryEmail, env));
+          const expSec = Math.floor(Date.now() / 1000) + CF_SESSION_TTL_SEC;
+          const cfToken = env.SESSION_SIGNING_SECRET
+            ? await signCfSessionToken({ uid: session.uid, exp: expSec, r: elevated ? 1 : 0 }, env.SESSION_SIGNING_SECRET)
+            : token;
+          return Response.json({ ...data, sandbox: elevated, crown: elevated, cfToken }, { headers });
+        }
+        if (url.pathname === "/auth/security/password") {
+          const res = await authStub.fetch("https://internal/__auth/security/password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ uid: session.uid, currentPassword: body.currentPassword || "", newPassword: body.newPassword || "" })
+          });
+          const data = await res.json();
+          return Response.json(data, { status: res.status, headers });
+        }
+        if (url.pathname === "/auth/security/recovery-codes") {
+          const res = await authStub.fetch("https://internal/__auth/security/recovery-codes", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ uid: session.uid })
+          });
+          const data = await res.json();
+          return Response.json(data, { status: res.status, headers });
+        }
+      }
+      return Response.json({ ok: false, error: "Not found" }, { status: 404, headers });
     }
 
     // Authenticated Cloudflare Social API (replaces Cloud Firestore 100%)
@@ -1331,12 +1876,12 @@ export default {
           storage: "sqlite-durable-object-hibernation",
           social: "cloudflare-sqlite-durable-object",
           anticheat: "v7.5-fly-speed-bounds-ban",
-          auth: "cloudflare-verified-session",
+          auth: "cloudflare-native-v8",
           freeTierOptimized: true,
           maxPlayersPerRoom: Number(env.MAX_PLAYERS_PER_ROOM || 8),
           maxSpectatorsPerRoom: 8,
           tickRateHz: Number(env.TICK_RATE_HZ || 15),
-          version: "7.6.0"
+          version: "8.0.0"
         },
         { headers }
       );

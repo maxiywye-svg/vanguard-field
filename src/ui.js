@@ -151,7 +151,8 @@ export class SettingsAndMenuUI {
     const ids = [
       'loading-screen', 'menu-screen', 'skins-screen', 'loadout-screen',
       'match-config-screen', 'settings-screen', 'pause-screen', 'gameover-screen',
-      'mp-lobby-screen', 'mp-waiting-screen', 'mp-ban-screen', 'social-screen'
+      'mp-lobby-screen', 'mp-waiting-screen', 'mp-ban-screen', 'social-screen',
+      'auth-fullscreen-screen', 'security-screen'
     ];
     for (const id of ids) {
       const el = vfEl(id);
@@ -1678,34 +1679,215 @@ export class SettingsAndMenuUI {
       this._showSocialFeedback(res.message || (res.ok ? 'Nombre actualizado.' : 'No se pudo actualizar.'), !res.ok);
     });
 
-    const syncAuthMode = (mode) => {
-      this._socialAuthMode = mode === 'register' ? 'register' : 'login';
-      const bLogin = vfEl('btn-auth-mode-login');
-      const bReg = vfEl('btn-auth-mode-register');
-      const regName = vfEl('social-reg-name-input');
-      const submitBtn = vfEl('btn-social-auth-submit');
-      if (bLogin) bLogin.classList.toggle('is-active', this._socialAuthMode === 'login');
-      if (bReg) bReg.classList.toggle('is-active', this._socialAuthMode === 'register');
-      if (regName) regName.hidden = this._socialAuthMode !== 'register';
-      if (submitBtn) submitBtn.textContent = this._socialAuthMode === 'register' ? 'CREAR CUENTA' : 'ENTRAR';
+    const showAuthFeedback = (msg, isErr = false) => {
+      const el = vfEl('v8-auth-feedback');
+      if (!el) return;
+      el.textContent = String(msg || '');
+      el.classList.toggle('is-error', Boolean(isErr));
+      el.hidden = !msg;
     };
-    on('btn-auth-mode-login', () => syncAuthMode('login'));
-    on('btn-auth-mode-register', () => syncAuthMode('register'));
-    syncAuthMode('login');
 
-    on('btn-social-auth-submit', async () => {
+    const showSecurityFeedback = (msg, isErr = false) => {
+      const el = vfEl('security-feedback');
+      if (!el) return;
+      el.textContent = String(msg || '');
+      el.classList.toggle('is-error', Boolean(isErr));
+      el.hidden = !msg;
+    };
+
+    const syncAuthMode = (mode) => {
+      const safe = (mode === 'login' || mode === 'recover') ? mode : 'register';
+      this._socialAuthMode = safe;
+      const bReg = vfEl('btn-v8-tab-register');
+      const bLogin = vfEl('btn-v8-tab-login');
+      const bRec = vfEl('btn-v8-tab-recover');
+      const authForm = vfEl('v8-auth-form');
+      const recForm = vfEl('v8-recover-form');
+      const titleEl = vfEl('v8-auth-title');
+      const subEl = vfEl('v8-auth-sub');
+      const passInp = vfEl('v8-auth-pass');
+      const submitBtn = vfEl('btn-v8-auth-submit');
+      const forgotBtn = vfEl('btn-v8-forgot-link');
+      const limitPill = vfEl('v8-auth-limit-pill');
+      if (bReg) bReg.classList.toggle('is-active', safe === 'register');
+      if (bLogin) bLogin.classList.toggle('is-active', safe === 'login');
+      if (bRec) bRec.classList.toggle('is-active', safe === 'recover');
+      if (authForm) authForm.hidden = safe === 'recover';
+      if (recForm) recForm.hidden = safe !== 'recover';
+      if (forgotBtn) forgotBtn.hidden = safe !== 'login';
+      const cnt = social && typeof social.getCreatedAccountsCount === 'function' ? social.getCreatedAccountsCount() : 0;
+      if (limitPill) {
+        limitPill.hidden = safe !== 'register';
+        limitPill.textContent = cnt >= 2
+          ? 'Límite alcanzado: 2 / 2 cuentas creadas en este dispositivo'
+          : `Cuentas creadas en este dispositivo: ${cnt} / 2`;
+        limitPill.classList.toggle('is-max', cnt >= 2);
+      }
+      if (safe === 'register') {
+        if (titleEl) titleEl.textContent = 'CREA TU CUENTA EN SEGUNDOS';
+        if (subEl) subEl.textContent = 'Solo elige un usuario único y una contraseña. Nadie más podrá usar tu nombre.';
+        if (passInp) passInp.setAttribute('autocomplete', 'new-password');
+        if (submitBtn) {
+          submitBtn.textContent = 'CREAR CUENTA Y ENTRAR';
+          submitBtn.disabled = cnt >= 2;
+        }
+      } else if (safe === 'login') {
+        if (titleEl) titleEl.textContent = 'INICIAR SESIÓN';
+        if (subEl) subEl.textContent = 'Entra con tu usuario único y tu contraseña guardada.';
+        if (passInp) passInp.setAttribute('autocomplete', 'current-password');
+        if (submitBtn) {
+          submitBtn.textContent = 'ENTRAR AL JUEGO';
+          submitBtn.disabled = false;
+        }
+      } else {
+        if (titleEl) titleEl.textContent = 'RECUPERAR CONTRASEÑA';
+        if (subEl) subEl.textContent = 'Usa uno de tus códigos de recuperación de Seguridad para elegir una contraseña nueva.';
+      }
+      showAuthFeedback('');
+    };
+
+    this._openAuthFullscreen = (mode = 'register', prefillUser = '') => {
+      syncAuthMode(mode);
+      const userInp = vfEl('v8-auth-user');
+      const passInp = vfEl('v8-auth-pass');
+      if (userInp && prefillUser) userInp.value = prefillUser;
+      if (passInp) passInp.value = '';
+      this.showScreen('auth-fullscreen-screen');
+      if (userInp && !prefillUser) setTimeout(() => userInp.focus(), 60);
+      else if (passInp && prefillUser) setTimeout(() => passInp.focus(), 60);
+    };
+
+    on('btn-open-auth-register', () => this._openAuthFullscreen('register'));
+    on('btn-open-auth-login', () => this._openAuthFullscreen('login'));
+    on('btn-open-auth-switch', () => this._openAuthFullscreen('login'));
+    on('btn-close-auth-fullscreen', () => this.showScreen('social-screen'));
+    on('btn-v8-tab-register', () => syncAuthMode('register'));
+    on('btn-v8-tab-login', () => syncAuthMode('login'));
+    on('btn-v8-tab-recover', () => syncAuthMode('recover'));
+    on('btn-v8-forgot-link', () => syncAuthMode('recover'));
+
+    const authForm = vfEl('v8-auth-form');
+    if (authForm) {
+      authForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!social) return;
+        const userEl = vfEl('v8-auth-user');
+        const passEl = vfEl('v8-auth-pass');
+        const submitBtn = vfEl('btn-v8-auth-submit');
+        const uname = userEl ? userEl.value : '';
+        const pass = passEl ? passEl.value : '';
+        if (submitBtn) submitBtn.disabled = true;
+        try {
+          const res = this._socialAuthMode === 'register'
+            ? await social.registerAccount(uname, pass)
+            : await social.signIn(uname, pass);
+          if (res.ok) {
+            if (passEl) passEl.value = '';
+            this.showScreen('social-screen');
+            this._setSocialTab('account');
+            this._showSocialFeedback(res.message || 'Sesión iniciada.', false);
+          } else {
+            showAuthFeedback(res.message || 'Error de acceso.', true);
+          }
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      });
+    }
+
+    const recForm = vfEl('v8-recover-form');
+    if (recForm) {
+      recForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!social) return;
+        const uEl = vfEl('v8-rec-user');
+        const cEl = vfEl('v8-rec-code');
+        const pEl = vfEl('v8-rec-newpass');
+        const res = await social.recoverPasswordWithCode(
+          uEl ? uEl.value : '',
+          cEl ? cEl.value : '',
+          pEl ? pEl.value : ''
+        );
+        showAuthFeedback(res.message || (res.ok ? 'Contraseña restablecida.' : 'Error al recuperar.'), !res.ok);
+        if (res.ok) {
+          const savedU = uEl ? uEl.value : '';
+          if (cEl) cEl.value = '';
+          if (pEl) pEl.value = '';
+          setTimeout(() => {
+            syncAuthMode('login');
+            const loginU = vfEl('v8-auth-user');
+            if (loginU && savedU) loginU.value = savedU;
+            showAuthFeedback('Contraseña restablecida. Inicia sesión ahora.', false);
+          }, 900);
+        }
+      });
+    }
+
+    // Security Modal wiring
+    this._lastGeneratedCodes = [];
+    on('btn-open-security', () => {
+      showSecurityFeedback('');
+      const codesBox = vfEl('security-codes-box');
+      if (codesBox) codesBox.hidden = true;
+      const curP = vfEl('security-cur-pass');
+      const newP = vfEl('security-new-pass');
+      if (curP) curP.value = '';
+      if (newP) newP.value = '';
+      this.showScreen('security-screen');
+    });
+    on('btn-close-security', () => this.showScreen('social-screen'));
+
+    on('btn-security-save-email', async () => {
       if (!social) return;
-      const emailEl = vfEl('social-email-input');
-      const passEl = vfEl('social-pass-input');
-      const regNameEl = vfEl('social-reg-name-input');
-      const email = emailEl ? emailEl.value : '';
-      const pass = passEl ? passEl.value : '';
-      const regName = regNameEl ? regNameEl.value : '';
-      const res = this._socialAuthMode === 'register'
-        ? await social.registerAccount(email, pass, regName)
-        : await social.signIn(email, pass);
-      this._showSocialFeedback(res.message || (res.ok ? 'Listo.' : 'Error de sesión.'), !res.ok);
-      if (res.ok && passEl) passEl.value = '';
+      const inp = vfEl('security-email-input');
+      const res = await social.setRecoveryEmail(inp ? inp.value : '');
+      showSecurityFeedback(res.message || (res.ok ? 'Correo guardado.' : 'Error al guardar correo.'), !res.ok);
+    });
+
+    on('btn-security-save-pass', async () => {
+      if (!social) return;
+      const curP = vfEl('security-cur-pass');
+      const newP = vfEl('security-new-pass');
+      const res = await social.changePassword(curP ? curP.value : '', newP ? newP.value : '');
+      showSecurityFeedback(res.message || (res.ok ? 'Contraseña actualizada.' : 'No se pudo cambiar.'), !res.ok);
+      if (res.ok) {
+        if (curP) curP.value = '';
+        if (newP) newP.value = '';
+      }
+    });
+
+    on('btn-security-gen-codes', async () => {
+      if (!social) return;
+      const res = await social.generateRecoveryCodes();
+      showSecurityFeedback(res.message || (res.ok ? 'Códigos generados.' : 'Error al generar códigos.'), !res.ok);
+      if (res.ok && Array.isArray(res.codes)) {
+        this._lastGeneratedCodes = res.codes.slice();
+        const box = vfEl('security-codes-box');
+        const grid = vfEl('security-codes-grid');
+        if (grid) {
+          vfClearChildren(grid);
+          for (const code of res.codes) {
+            const chip = document.createElement('div');
+            chip.className = 'security-code-chip';
+            chip.textContent = code;
+            grid.appendChild(chip);
+          }
+        }
+        if (box) box.hidden = false;
+      }
+    });
+
+    on('btn-security-copy-codes', () => {
+      if (!this._lastGeneratedCodes || !this._lastGeneratedCodes.length) return;
+      const txt = this._lastGeneratedCodes.join('\n');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(
+          () => showSecurityFeedback('Códigos copiados. Guárdalos en un lugar seguro.', false),
+          () => showSecurityFeedback('Anota tus códigos en un lugar seguro.', false)
+        );
+      } else {
+        showSecurityFeedback('Anota tus códigos en un lugar seguro.', false);
+      }
     });
 
     on('btn-social-logout', async () => {
@@ -1713,18 +1895,6 @@ export class SettingsAndMenuUI {
       await social.signOut();
       this._syncSandboxVisibility();
       this._showSocialFeedback('Sesión cerrada.', false);
-    });
-
-    on('btn-social-check-verify', async () => {
-      if (!social || typeof social.checkEmailVerified !== 'function') return;
-      const res = await social.checkEmailVerified();
-      this._showSocialFeedback(res.message || (res.ok ? 'Correo verificado.' : 'Aún sin verificar.'), !res.ok);
-    });
-
-    on('btn-social-resend-verify', async () => {
-      if (!social || typeof social.resendVerificationEmail !== 'function') return;
-      const res = await social.resendVerificationEmail();
-      this._showSocialFeedback(res.message || (res.ok ? 'Enlace reenviado.' : 'No se pudo reenviar.'), !res.ok);
     });
 
     on('btn-social-match-close', () => {
@@ -1817,26 +1987,39 @@ export class SettingsAndMenuUI {
     const myIdEl = vfEl('social-my-id');
     const pillEl = vfEl('social-status-pill');
     const nameInput = vfEl('social-username-input');
+    const accLoggedOut = vfEl('social-acc-logged-out');
+    const accLoggedIn = vfEl('social-acc-logged-in');
+    const accUnameDisp = vfEl('social-acc-username-display');
+    const secEmailStatus = vfEl('security-email-status');
+    const secEmailInp = vfEl('security-email-input');
+    const secCodesCount = vfEl('security-codes-count');
 
     if (myNameEl) myNameEl.textContent = u ? u.username : 'Invitado';
     if (myIdEl) myIdEl.textContent = u ? u.friendCode : 'VF------';
+    if (accUnameDisp) accUnameDisp.textContent = u ? u.username : 'Invitado';
+    if (accLoggedOut) accLoggedOut.hidden = Boolean(u);
+    if (accLoggedIn) accLoggedIn.hidden = !u;
     if (nameInput && u && document.activeElement !== nameInput) {
       nameInput.value = u.username;
     }
     if (pillEl) {
       const isCloudOnline = Boolean(snap.cloudEnabled && u);
       pillEl.classList.toggle('is-local', !isCloudOnline);
-      pillEl.textContent = isCloudOnline ? 'En línea' : (snap.pendingVerificationEmail ? 'Verifica correo' : (snap.cloudEnabled ? 'Desconectado' : 'Cuenta local'));
+      pillEl.textContent = isCloudOnline ? 'En línea' : 'Sin cuenta';
     }
-
-    const vBox = vfEl('social-verify-box');
-    const vText = vfEl('social-verify-text');
-    if (vBox) {
-      const pend = String(snap.pendingVerificationEmail || '');
-      vBox.hidden = !pend;
-      if (pend && vText) {
-        vText.textContent = `Enviamos un enlace de verificación a ${pend}. Ábrelo para activar tu cuenta.`;
+    if (secEmailStatus) {
+      if (u && u.recoveryEmail) {
+        secEmailStatus.textContent = `Correo vinculado: ${u.recoveryEmail}${u.emailVerified ? ' (Verificado)' : ''}`;
+      } else {
+        secEmailStatus.textContent = 'Sin correo de recuperación vinculado.';
       }
+    }
+    if (secEmailInp && u && u.recoveryEmail && document.activeElement !== secEmailInp) {
+      secEmailInp.value = u.recoveryEmail;
+    }
+    if (secCodesCount) {
+      const left = u ? Number(u.recoveryCodesLeft || 0) : 0;
+      secCodesCount.textContent = `${left} código${left === 1 ? '' : 's'} activo${left === 1 ? '' : 's'}`;
     }
     this._syncSandboxVisibility();
 
@@ -2099,11 +2282,9 @@ export class SettingsAndMenuUI {
             actions.appendChild(makeBtn('USAR', 'btn-ghost', () => {
               if (!social) return;
               const res = social.switchAccount(acc.uid);
-              if (res && res.email) {
-                const emailEl = vfEl('social-email-input');
-                if (emailEl) emailEl.value = res.email;
+              if (this._openAuthFullscreen) {
+                this._openAuthFullscreen('login', (res && res.username) || acc.username || '');
               }
-              this._showSocialFeedback(res.message || 'Cuenta seleccionada.', !res.ok);
             }));
           }
           row.append(tw, actions);

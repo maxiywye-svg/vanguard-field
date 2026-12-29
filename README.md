@@ -2,19 +2,39 @@
 
 **Desarrollado por MaxiDev**
 
-**Versión actual:** `v7.5`  
+**Versión actual:** `v8.0`  
 **Jugar en web:** https://juego-de-guerra.vercel.app
 
 ## Descripción
 
-Vanguard Field es un shooter táctico en primera persona (FPS) en 3D construido con Three.js, WebGL, Web Audio API, Rust/WebAssembly, Cloudflare Workers (Durable Objects) y Firebase. Está diseñado para ofrecer una experiencia fluida tanto en celulares (incluyendo gama baja) como en PC, con soporte para partidas offline contra bots tácticos y multijugador online en tiempo real.
+Vanguard Field es un shooter táctico en primera persona (FPS) en 3D construido con Three.js, WebGL, Web Audio API, Rust/WebAssembly y Cloudflare Workers (Durable Objects SQLite). Está diseñado para ofrecer una experiencia fluida tanto en celulares (incluyendo gama baja) como en PC, con soporte para partidas offline contra bots tácticos y multijugador online en tiempo real.
 
 ### Características principales
 - **Modos de juego:** Combate por Equipos (TDM al mejor de 5 rondas), Todos contra Todos (FFA) y Multijugador Online PvP.
 - **11 mapas tácticos 3D diurnos:** Polvo, Estación Polar, Refinería, Templo, Metro, Puerto, Oasis, Búnker, Mercado, Estadio y Volcán.
 - **Arsenal y personalización:** 9 armas tácticas con miras 3D, selector de 2 armas al inicio, skins desbloqueables con monedas, granadas con mecánico de "cooking" (fragmentación, humo y Molotov) y controles táctiles/PC configurables (ADS+FIRE, eje invertido, 3 niveles de autoapuntado).
-- **Sistema social y multijugador:** Inicio de sesión, lista de amigos, solicitudes de amistad, invitaciones directas a salas, modo espectador y chat en partida.
+- **Sistema de cuentas y social 100% Cloudflare:** Registro rápido a pantalla completa con usuario único y contraseña (límite de 2 cuentas), panel de Seguridad con correo de recuperación, cambio de contraseña y códigos de recuperación, lista de amigos, solicitudes, invitaciones a salas, modo espectador y chat en partida.
 - **Arquitectura optimizada:** Física y servidor autoritativo compilados en Rust/WASM, conexiones seguras HTTPS/WSS y recursos cargados de forma modular.
+
+---
+
+## Novedades de la versión v8.0
+
+### 1. Nuevo flujo de cuentas a pantalla completa (rápido, sin fricción y 100% Cloudflare)
+- **Pantalla completa dedicada con botón de salida:** al entrar a **Crear Cuenta** o **Iniciar Sesión**, se despliega una vista completa limpia, moderna y colorida con botón **SALIR** visible en todo momento.
+- **Solo 2 campos (Usuario único + Contraseña):** se eliminó la confusión entre "operador" y "nombre". Cada jugador elige **un solo nombre de usuario único** (ningún otro jugador puede ocuparlo) y una contraseña guardada de forma segura con **PBKDF2-SHA256** en Cloudflare Durable Objects SQLite.
+- **Límite de 2 cuentas:** el sistema limita la creación a un máximo de **2 cuentas** por dispositivo y conexión (validado tanto en cliente como en servidor).
+- **Sesión persistente automática:** la sesión firmada (`HMAC-SHA256`) se mantiene activa al recargar el juego para entrar directo a jugar sin volver a escribir la contraseña.
+
+### 2. Nuevo menú de Cuenta mejor distribuido + botón de Seguridad
+- **Distribución limpia sin saturación:** la pestaña Cuenta muestra un resumen compacto con tu usuario único, acciones rápidas y cuentas guardadas.
+- **Botón compacto "Seguridad":** abre un panel dedicado donde el jugador puede:
+  - Añadir o actualizar su **correo electrónico de recuperación**.
+  - **Restablecer o cambiar su contraseña**.
+  - Generar **6 códigos de recuperación de un solo uso** (almacenados como hashes SHA-256 en Cloudflare) para recuperar acceso desde la pantalla de inicio de sesión si olvida su contraseña.
+
+### 3. Interfaz frontal más colorida
+- Se renovó el menú principal y el flujo de acceso con degradados tácticos vibrantes (ámbar, esmeralda, cian y coral), manteniendo máxima legibilidad en móvil y PC.
 
 ---
 

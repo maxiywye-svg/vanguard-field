@@ -70,7 +70,7 @@
     </svg>
 
     <div class="loading-kicker">OPERACIÓN TÁCTICA · FPS 3D</div>
-    <h1 class="loading-title">VANGUARD FIELD<span class="ver-badge">V7.5</span></h1>
+    <h1 class="loading-title">VANGUARD FIELD<span class="ver-badge">V8</span></h1>
 
     <div id="loading-studio-logo" class="studio-logo studio-logo-loading">
       <svg class="studio-crest" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -117,9 +117,9 @@
       <span id="menu-skin-chip" class="skin-equipped-chip">SKIN: Estándar Militar</span>
     </div>
 
-    <div class="menu-eyebrow">V7.5 · PC Y MÓVIL · 11 MAPAS · RUST WASM</div>
+    <div class="menu-eyebrow">V8 · PC Y MÓVIL · 11 MAPAS · CLOUDFLARE</div>
     <h1 class="game-title">VANGUARD FIELD</h1>
-    <p class="menu-subtitle">11 mapas aleatorios · Física Rust WASM · Multijugador Online</p>
+    <p class="menu-subtitle">11 mapas tácticos · Física Rust WASM · Multijugador Online</p>
 
     <div class="menu-hero-actions">
       <button id="btn-play-solo" type="button" class="btn btn-primary btn-play-hero">
@@ -334,37 +334,157 @@
     </div>
 
     <div id="social-pane-account" class="social-pane" hidden>
-      <div class="social-sec-lbl">NOMBRE DE USUARIO</div>
-      <div class="social-input-row">
-        <input id="social-username-input" type="text" class="social-input" maxlength="16" placeholder="Tu usuario (3-16)" autocomplete="off" />
-        <button id="btn-social-save-name" type="button" class="btn btn-sm btn-primary">GUARDAR</button>
+      <div id="social-acc-logged-out" class="v8-acc-hero">
+        <div class="v8-acc-hero-title">TU PERFIL VANGUARD</div>
+        <p class="v8-acc-hero-sub">Crea tu cuenta en segundos con solo un usuario único y contraseña. Guarda tus amigos y progreso en Cloudflare.</p>
+        <div class="btn-row" style="margin-top:10px;">
+          <button id="btn-open-auth-register" type="button" class="btn btn-primary">CREAR CUENTA</button>
+          <button id="btn-open-auth-login" type="button" class="btn btn-ghost">INICIAR SESIÓN</button>
+        </div>
       </div>
 
-      <div class="social-auth-toggle" style="margin-top:12px;">
-        <button id="btn-auth-mode-login" type="button" class="social-mini-tab is-active">INICIAR SESIÓN</button>
-        <button id="btn-auth-mode-register" type="button" class="social-mini-tab">AÑADIR CUENTA</button>
-      </div>
-      <div class="social-auth-fields">
-        <input id="social-email-input" type="email" class="social-input" maxlength="80" placeholder="Correo electrónico" autocomplete="email" />
-        <input id="social-pass-input" type="password" class="social-input" maxlength="64" placeholder="Contraseña" autocomplete="current-password" />
-        <input id="social-reg-name-input" type="text" class="social-input" maxlength="16" placeholder="Usuario para la nueva cuenta" autocomplete="off" hidden />
-        <div class="btn-row">
-          <button id="btn-social-auth-submit" type="button" class="btn btn-sm btn-primary">ENTRAR</button>
+      <div id="social-acc-logged-in" class="v8-acc-profile" hidden>
+        <div class="v8-acc-card">
+          <div class="v8-acc-row">
+            <div>
+              <div class="social-sec-lbl" style="margin:0;">USUARIO ÚNICO</div>
+              <div id="social-acc-username-display" class="v8-acc-uname">Operador</div>
+            </div>
+            <button id="btn-open-security" type="button" class="btn-security-mini" title="Correo de recuperación, contraseña y códigos">
+              <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L4 5v6c0 5.2 3.4 9.8 8 11 4.6-1.2 8-5.8 8-11V5l-8-3z" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
+              <span>Seguridad</span>
+            </button>
+          </div>
+          <div class="social-input-row" style="margin-top:10px;">
+            <input id="social-username-input" type="text" class="social-input" maxlength="16" placeholder="Cambiar usuario (3-16)" autocomplete="off" />
+            <button id="btn-social-save-name" type="button" class="btn btn-sm btn-primary">CAMBIAR</button>
+          </div>
+        </div>
+
+        <div class="btn-row" style="margin-top:10px;">
+          <button id="btn-open-auth-switch" type="button" class="btn btn-sm btn-ghost">CREAR / CAMBIAR CUENTA</button>
           <button id="btn-social-logout" type="button" class="btn btn-sm btn-danger">CERRAR SESIÓN</button>
         </div>
       </div>
 
-      <div id="social-verify-box" class="social-verify-box" hidden role="status">
-        <div class="social-verify-title">VERIFICACIÓN DE CORREO PENDIENTE</div>
-        <div id="social-verify-text" class="social-verify-text">Abre el enlace enviado a tu correo real para activar tu cuenta.</div>
-        <div class="btn-row" style="margin-top:8px;">
-          <button id="btn-social-check-verify" type="button" class="btn btn-sm btn-primary">YA VERIFIQUÉ</button>
-          <button id="btn-social-resend-verify" type="button" class="btn btn-sm btn-ghost">REENVIAR ENLACE</button>
-        </div>
+      <div class="social-sec-lbl" style="margin-top:14px;">CUENTAS GUARDADAS (MÁX. 2)</div>
+      <div id="social-saved-accounts" class="social-list"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================
+     FULLSCREEN V8 AUTH OVERLAY (CREAR CUENTA / INICIAR SESIÓN / RECUPERAR)
+     =================================================================== -->
+<section id="auth-fullscreen-screen" class="v8-auth-fullscreen" hidden role="dialog" aria-modal="true" aria-labelledby="v8-auth-title">
+  <div class="v8-auth-shell">
+    <div class="v8-auth-topbar">
+      <div class="v8-auth-brand">
+        <span class="v8-auth-badge">V8</span>
+        <span>VANGUARD FIELD</span>
+      </div>
+      <button id="btn-close-auth-fullscreen" type="button" class="v8-auth-close-btn" aria-label="Cerrar pantalla de cuenta">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+        <span>SALIR</span>
+      </button>
+    </div>
+
+    <div class="v8-auth-card">
+      <div class="v8-auth-tabs" role="tablist" aria-label="Acceso de cuenta">
+        <button id="btn-v8-tab-register" type="button" class="v8-auth-tab is-active" role="tab">CREAR CUENTA</button>
+        <button id="btn-v8-tab-login" type="button" class="v8-auth-tab" role="tab">INICIAR SESIÓN</button>
+        <button id="btn-v8-tab-recover" type="button" class="v8-auth-tab" role="tab">RECUPERAR</button>
       </div>
 
-      <div class="social-sec-lbl" style="margin-top:12px;">CUENTAS GUARDADAS</div>
-      <div id="social-saved-accounts" class="social-list"></div>
+      <h2 id="v8-auth-title" class="v8-auth-heading">CREA TU CUENTA EN SEGUNDOS</h2>
+      <p id="v8-auth-sub" class="v8-auth-sub">Solo elige un nombre único y una contraseña. Nadie más podrá usar tu nombre.</p>
+
+      <div id="v8-auth-feedback" class="social-feedback" hidden aria-live="polite"></div>
+
+      <!-- REGISTER / LOGIN FORM (2 FIELDS ONLY) -->
+      <form id="v8-auth-form" class="v8-auth-form" autocomplete="on">
+        <div class="v8-field">
+          <label for="v8-auth-user">NOMBRE DE USUARIO ÚNICO</label>
+          <input id="v8-auth-user" type="text" class="v8-input" maxlength="64" placeholder="Ej: LoboTactico99" autocomplete="username" required />
+        </div>
+        <div class="v8-field">
+          <label for="v8-auth-pass">CONTRASEÑA</label>
+          <input id="v8-auth-pass" type="password" class="v8-input" maxlength="64" placeholder="Mínimo 6 caracteres" autocomplete="new-password" required />
+        </div>
+
+        <div id="v8-auth-limit-pill" class="v8-limit-pill">Cuentas creadas en este dispositivo: 0 / 2</div>
+
+        <button id="btn-v8-auth-submit" type="submit" class="btn btn-primary v8-cta-btn">CREAR CUENTA Y ENTRAR</button>
+        <button id="btn-v8-forgot-link" type="button" class="v8-link-btn" hidden>¿Olvidaste tu contraseña? Recuperar con código</button>
+      </form>
+
+      <!-- RECOVER PASSWORD FORM -->
+      <form id="v8-recover-form" class="v8-auth-form" hidden>
+        <div class="v8-field">
+          <label for="v8-rec-user">TU USUARIO (O CORREO DE RECUPERACIÓN)</label>
+          <input id="v8-rec-user" type="text" class="v8-input" maxlength="64" placeholder="Tu usuario" autocomplete="username" required />
+        </div>
+        <div class="v8-field">
+          <label for="v8-rec-code">CÓDIGO DE RECUPERACIÓN</label>
+          <input id="v8-rec-code" type="text" class="v8-input" maxlength="16" placeholder="Ej: A7K9-M2P4" autocomplete="off" required />
+        </div>
+        <div class="v8-field">
+          <label for="v8-rec-newpass">NUEVA CONTRASEÑA</label>
+          <input id="v8-rec-newpass" type="password" class="v8-input" maxlength="64" placeholder="Mínimo 6 caracteres" autocomplete="new-password" required />
+        </div>
+        <button id="btn-v8-recover-submit" type="submit" class="btn btn-primary v8-cta-btn">RESTABLECER CONTRASEÑA</button>
+      </form>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================
+     ACCOUNT SECURITY MODAL (CORREO RECUPERACIÓN · CONTRASEÑA · CÓDIGOS)
+     =================================================================== -->
+<section id="security-screen" class="screen-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="security-title">
+  <div class="panel-card security-card">
+    <div class="social-header">
+      <div>
+        <div class="menu-eyebrow" style="margin:0;">PROTECCIÓN DE CUENTA</div>
+        <h2 id="security-title" class="panel-title" style="margin:2px 0 0;">SEGURIDAD</h2>
+      </div>
+      <button id="btn-close-security" type="button" class="admin-close-btn" aria-label="Cerrar seguridad">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <div id="security-feedback" class="social-feedback" hidden aria-live="polite"></div>
+
+    <div class="security-section">
+      <div class="social-sec-lbl">CORREO DE RECUPERACIÓN</div>
+      <div id="security-email-status" class="security-hint">Sin correo vinculado todavía.</div>
+      <div class="social-input-row" style="margin-top:6px;">
+        <input id="security-email-input" type="email" class="social-input" maxlength="96" placeholder="tu@correo.com" autocomplete="email" />
+        <button id="btn-security-save-email" type="button" class="btn btn-sm btn-primary">GUARDAR</button>
+      </div>
+    </div>
+
+    <div class="security-section">
+      <div class="social-sec-lbl">RESTABLECER / CAMBIAR CONTRASEÑA</div>
+      <div class="social-auth-fields" style="margin-top:6px;">
+        <input id="security-cur-pass" type="password" class="social-input" maxlength="64" placeholder="Contraseña actual" autocomplete="current-password" />
+        <input id="security-new-pass" type="password" class="social-input" maxlength="64" placeholder="Nueva contraseña (mín. 6)" autocomplete="new-password" />
+        <button id="btn-security-save-pass" type="button" class="btn btn-sm btn-primary">ACTUALIZAR CONTRASEÑA</button>
+      </div>
+    </div>
+
+    <div class="security-section">
+      <div class="v8-acc-row">
+        <div>
+          <div class="social-sec-lbl" style="margin:0;">CÓDIGOS DE RECUPERACIÓN</div>
+          <div id="security-codes-count" class="security-hint">0 códigos activos</div>
+        </div>
+        <button id="btn-security-gen-codes" type="button" class="btn btn-sm btn-ghost">GENERAR 6 CÓDIGOS</button>
+      </div>
+      <div id="security-codes-box" class="security-codes-box" hidden>
+        <div id="security-codes-grid" class="security-codes-grid"></div>
+        <button id="btn-security-copy-codes" type="button" class="btn btn-sm btn-primary" style="width:100%;margin-top:8px;">COPIAR CÓDIGOS</button>
+      </div>
     </div>
   </div>
 </section>

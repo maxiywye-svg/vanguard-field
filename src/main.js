@@ -1262,6 +1262,8 @@ let _menuFrame = 0;
 let _windWasActive = false;
 const _socialScreenEl = document.getElementById('social-screen');
 const _mpLobbyScreenEl = document.getElementById('mp-lobby-screen');
+const _authFullScreenEl = document.getElementById('auth-fullscreen-screen');
+const _securityScreenEl = document.getElementById('security-screen');
 
 function animate(now) {
   requestAnimationFrame(animate);
@@ -1300,7 +1302,12 @@ function animate(now) {
   }
 
   if (!isActiveMatch) {
-    if ((_socialScreenEl && !_socialScreenEl.hidden) || (_mpLobbyScreenEl && !_mpLobbyScreenEl.hidden)) return;
+    if (
+      (_socialScreenEl && !_socialScreenEl.hidden) ||
+      (_mpLobbyScreenEl && !_mpLobbyScreenEl.hidden) ||
+      (_authFullScreenEl && !_authFullScreenEl.hidden) ||
+      (_securityScreenEl && !_securityScreenEl.hidden)
+    ) return;
     _menuFrame++;
     if (_menuFrame % 2 === 1) return;
   }

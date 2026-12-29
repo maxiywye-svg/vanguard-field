@@ -1,7 +1,7 @@
 // ============================================================================
-// CONFIGURACION GLOBAL — VANGUARD FIELD V7.2
+// CONFIGURACION GLOBAL — VANGUARD FIELD V8
 // ============================================================================
-export const VF_APP_VERSION = '7.2.0';
+export const VF_APP_VERSION = '8.0.0';
 export const isTouchDevice = (() => {
     if (typeof window === 'undefined' || typeof navigator === 'undefined')
         return false;

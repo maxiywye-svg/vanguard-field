@@ -1,13 +1,14 @@
 /**
- * Servicio Social y de Cuentas (100% Cloudflare Durable Objects SQLite + Verificación de Correo)
- * - Toda la base de datos social (perfiles, nombres únicos, códigos VF-XXXXXX, amigos,
- *   solicitudes, invitaciones a sala y presencia en vivo) corre exclusivamente en Cloudflare SQLite.
- * - No carga ni usa Cloud Firestore (ahorra ~350 KB de descarga y elimina límites de Firestore).
- * - Usa verificación criptográfica RS256 + sesiones firmadas HMAC-SHA256 en Cloudflare Workers.
- * - No contiene claves ni datos sensibles en el código fuente.
+ * Servicio Social, Cuentas y Seguridad V8 (100% Cloudflare Durable Objects SQLite)
+ * - Registro instantáneo con Usuario único + Contraseña (PBKDF2-SHA256 en Cloudflare).
+ * - Límite estricto de 2 cuentas por dispositivo/conexión (validado en servidor y cliente).
+ * - Panel de Seguridad: correo de recuperación, restablecimiento de contraseña y 6 códigos de recuperación.
+ * - No carga ningún SDK de Firebase al iniciar (solo verificación opcional de correo bajo demanda).
  */
 
-const LS_LOCAL_KEY = 'vf_social_local_v1';
+const LS_SESSION_KEY = 'vf_cf_session_v8';
+const LS_DEVICE_KEY = 'vf_device_id_v8';
+const LS_CREATED_KEY = 'vf_created_accounts_v8';
 const LS_ACCOUNTS_KEY = 'vf_saved_accounts_v1';
 const USERNAME_RE = /^[A-Za-z0-9_-]{3,16}$/;
 const FRIEND_CODE_RE = /^VF-[A-Z0-9]{6}$/;
@@ -32,6 +33,20 @@ function cleanUsername(raw) {
     .slice(0, 16);
 }
 
+function getOrCreateDeviceId() {
+  try {
+    let id = localStorage.getItem(LS_DEVICE_KEY);
+    if (id && /^[A-Za-z0-9_-]{8,40}$/.test(id)) return id;
+    const rnd = new Uint8Array(12);
+    crypto.getRandomValues(rnd);
+    id = 'dv_' + Array.from(rnd, (b) => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(LS_DEVICE_KEY, id);
+    return id;
+  } catch {
+    return 'dv_fallback_001';
+  }
+}
+
 export class SocialService {
   constructor() {
     this.cloudEnabled = false;
@@ -47,13 +62,11 @@ export class SocialService {
     this.roomInvites = [];
     this.activeRoom = null;
     this.pendingVerificationEmail = '';
-    this._pendingRegName = '';
     this._cfBase = '';
     this._cfSession = null; // { uid, sandbox, crown, cfToken }
+    this._deviceId = getOrCreateDeviceId();
     this._syncTimer = null;
     this._syncInFlight = false;
-    this._localState = this._loadLocalState();
-    this._hydrateFromLocal();
 
     window.addEventListener('beforeunload', () => {
       if (this.user && !this.user.isLocal && this._cfBase && this._cfSession && this._cfSession.cfToken) {
@@ -69,6 +82,26 @@ export class SocialService {
         this._syncFromCloudflare().catch(() => {});
       }
     });
+  }
+
+  getCreatedAccountsCount() {
+    try {
+      const raw = localStorage.getItem(LS_CREATED_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.length : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  _recordCreatedAccount(uid) {
+    try {
+      const raw = localStorage.getItem(LS_CREATED_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      const set = new Set(Array.isArray(arr) ? arr : []);
+      if (uid) set.add(uid);
+      localStorage.setItem(LS_CREATED_KEY, JSON.stringify(Array.from(set).slice(0, 4)));
+    } catch { /* ignore */ }
   }
 
   hasSandboxAccess() {
@@ -99,6 +132,21 @@ export class SocialService {
     return this._cfSession.cfToken || '';
   }
 
+  _saveSessionToken(token) {
+    try {
+      if (token) localStorage.setItem(LS_SESSION_KEY, token);
+      else localStorage.removeItem(LS_SESSION_KEY);
+    } catch { /* ignore */ }
+  }
+
+  _loadSessionToken() {
+    try {
+      return localStorage.getItem(LS_SESSION_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
+
   async _getCfBase() {
     if (this._cfBase) return this._cfBase;
     try {
@@ -115,90 +163,70 @@ export class SocialService {
     return this._cfBase;
   }
 
-  async _cfFetch(path, method = 'GET', bodyObj = null) {
-    const base = await this._getCfBase();
-    const token = this._cfSession && this._cfSession.cfToken ? this._cfSession.cfToken : '';
-    if (!base || !token) return { ok: false, error: 'no_session' };
+  async _ensureLazyFirebaseAuth() {
+    if (this._auth && this._fb) return true;
     try {
-      const opts = {
-        method,
-        headers: { Authorization: `Bearer ${token}` }
-      };
+      const cfgRes = await fetch('/api/firebase-config', { cache: 'no-store' });
+      if (!cfgRes.ok) return false;
+      const data = await cfgRes.json();
+      if (!data || !data.configured || !data.config) return false;
+      const [appMod, authMod] = await Promise.all([
+        import('https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js'),
+        import('https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js')
+      ]);
+      const app = appMod.getApps && appMod.getApps().length ? appMod.getApps()[0] : appMod.initializeApp(data.config);
+      this._auth = authMod.getAuth(app);
+      this._fb = { appMod, authMod };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async _cfFetch(path, method = 'GET', bodyObj = null, overrideToken = '') {
+    const base = await this._getCfBase();
+    const token = overrideToken || (this._cfSession && this._cfSession.cfToken ? this._cfSession.cfToken : '');
+    if (!base) return { ok: false, error: 'no_server' };
+    try {
+      const opts = { method, headers: {} };
+      if (token) opts.headers.Authorization = `Bearer ${token}`;
       if (bodyObj !== null && method === 'POST') {
         opts.headers['Content-Type'] = 'application/json';
         opts.body = JSON.stringify(bodyObj);
       }
       const res = await fetch(`${base}${path}`, opts);
       const data = await res.json().catch(() => ({ ok: false }));
-      if (res.status === 401 && this._auth && this._auth.currentUser && this._auth.currentUser.emailVerified) {
-        // Refresh Cloudflare session token once if expired
-        const refreshed = await this._verifyWithCloudflare(this._auth.currentUser);
-        if (refreshed && refreshed.cfToken) {
-          opts.headers.Authorization = `Bearer ${refreshed.cfToken}`;
-          const retry = await fetch(`${base}${path}`, opts);
-          return await retry.json().catch(() => ({ ok: false }));
-        }
-      }
-      return data;
+      return { ...data, _status: res.status };
     } catch {
-      return { ok: false, error: 'network_error' };
+      return { ok: false, error: 'network_error', message: 'Error de red. Revisa tu conexión.' };
     }
   }
 
-  async _verifyWithCloudflare(fbUser, preferredName = '') {
-    if (!fbUser || !fbUser.emailVerified) {
-      this._cfSession = null;
-      return null;
-    }
-    const base = await this._getCfBase();
-    if (!base) {
-      this._cfSession = null;
-      return null;
-    }
-    try {
-      const existing = this.savedAccounts.find((a) => a.uid === fbUser.uid);
-      const idToken = await fbUser.getIdToken(true);
-      const res = await fetch(`${base}/auth/session`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          idToken,
-          username: preferredName || (this.user && this.user.username) || (existing && existing.username) || fbUser.displayName || '',
-          friendCode: (this.user && this.user.friendCode) || (existing && existing.friendCode) || ''
-        })
-      });
-      if (!res.ok) {
-        this._cfSession = null;
-        return null;
-      }
-      const data = await res.json();
-      if (!data || !data.ok) {
-        this._cfSession = null;
-        return null;
-      }
-      this._cfSession = {
-        uid: data.uid || fbUser.uid,
-        sandbox: Boolean(data.sandbox),
-        crown: Boolean(data.crown),
-        cfToken: typeof data.cfToken === 'string' ? data.cfToken : ''
-      };
-      const prof = data.profile || {};
-      this.user = {
-        uid: fbUser.uid,
-        username: prof.username || cleanUsername(preferredName || fbUser.displayName || '') || `Op${fbUser.uid.slice(0, 5)}`,
-        friendCode: prof.friendCode || (existing && existing.friendCode) || makeCode('VF-', 6),
-        email: fbUser.email || '',
-        status: prof.status || 'online',
-        currentMatch: prof.currentMatch || null,
-        isLocal: false
-      };
-      this._upsertSavedAccount(this.user);
-      this._emit();
-      return this._cfSession;
-    } catch {
-      this._cfSession = null;
-      return null;
-    }
+  _applyAuthPayload(data) {
+    if (!data || !data.ok || !data.cfToken) return false;
+    this._cfSession = {
+      uid: data.uid,
+      sandbox: Boolean(data.sandbox),
+      crown: Boolean(data.crown),
+      cfToken: data.cfToken
+    };
+    this._saveSessionToken(data.cfToken);
+    const prof = data.profile || {};
+    this.user = {
+      uid: data.uid,
+      username: prof.username || 'Operador',
+      friendCode: prof.friendCode || makeCode('VF-', 6),
+      email: prof.recoveryEmail || '',
+      recoveryEmail: prof.recoveryEmail || '',
+      emailVerified: Boolean(prof.emailVerified),
+      recoveryCodesLeft: Number(prof.recoveryCodesLeft || 0),
+      status: prof.status || 'online',
+      currentMatch: prof.currentMatch || null,
+      isLocal: false
+    };
+    this._upsertSavedAccount(this.user);
+    this._emit();
+    return true;
   }
 
   async _syncFromCloudflare() {
@@ -218,6 +246,12 @@ export class SocialService {
         this.incomingRequests = Array.isArray(data.incomingRequests) ? data.incomingRequests : [];
         this.outgoingRequests = Array.isArray(data.outgoingRequests) ? data.outgoingRequests : [];
         this.roomInvites = Array.isArray(data.roomInvites) ? data.roomInvites : [];
+        this._emit();
+      } else if (data && data._status === 401) {
+        this._cfSession = null;
+        this._saveSessionToken('');
+        this.user = null;
+        this._stopCloudSyncLoop();
         this._emit();
       }
     } finally {
@@ -259,7 +293,7 @@ export class SocialService {
           friendCode: FRIEND_CODE_RE.test(a.friendCode || '') ? a.friendCode : makeCode('VF-', 6),
           email: typeof a.email === 'string' ? a.email.slice(0, 80) : ''
         }))
-        .slice(0, 8);
+        .slice(0, 2);
     } catch {
       return [];
     }
@@ -267,7 +301,7 @@ export class SocialService {
 
   _saveAccounts() {
     try {
-      localStorage.setItem(LS_ACCOUNTS_KEY, JSON.stringify(this.savedAccounts.slice(0, 8)));
+      localStorage.setItem(LS_ACCOUNTS_KEY, JSON.stringify(this.savedAccounts.slice(0, 2)));
     } catch { /* ignore */ }
   }
 
@@ -282,53 +316,8 @@ export class SocialService {
     const idx = this.savedAccounts.findIndex((a) => a.uid === entry.uid);
     if (idx >= 0) this.savedAccounts[idx] = entry;
     else this.savedAccounts.unshift(entry);
-    this.savedAccounts = this.savedAccounts.slice(0, 8);
+    this.savedAccounts = this.savedAccounts.slice(0, 2);
     this._saveAccounts();
-  }
-
-  _loadLocalState() {
-    try {
-      const raw = localStorage.getItem(LS_LOCAL_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.user && parsed.user.uid) return parsed;
-      }
-    } catch { /* ignore */ }
-    const uid = `local_${Math.random().toString(36).slice(2, 10)}`;
-    const code = makeCode('VF-', 6);
-    const fresh = {
-      user: {
-        uid,
-        username: 'Operador',
-        friendCode: code,
-        email: '',
-        status: 'online',
-        currentMatch: null,
-        isLocal: true
-      },
-      friends: [],
-      incomingRequests: [],
-      outgoingRequests: [],
-      roomInvites: []
-    };
-    this._saveLocalState(fresh);
-    return fresh;
-  }
-
-  _saveLocalState(st = this._localState) {
-    try {
-      localStorage.setItem(LS_LOCAL_KEY, JSON.stringify(st));
-    } catch { /* ignore */ }
-  }
-
-  _hydrateFromLocal() {
-    if (this.cloudEnabled) return;
-    this.user = Object.assign({}, this._localState.user);
-    this.friends = Array.isArray(this._localState.friends) ? this._localState.friends.slice() : [];
-    this.incomingRequests = Array.isArray(this._localState.incomingRequests) ? this._localState.incomingRequests.slice() : [];
-    this.outgoingRequests = Array.isArray(this._localState.outgoingRequests) ? this._localState.outgoingRequests.slice() : [];
-    this.roomInvites = Array.isArray(this._localState.roomInvites) ? this._localState.roomInvites.slice() : [];
-    this._upsertSavedAccount(this.user);
   }
 
   subscribe(listener) {
@@ -356,6 +345,7 @@ export class SocialService {
       roomInvites: this.roomInvites.slice(),
       activeRoom: this.activeRoom,
       pendingVerificationEmail: this.pendingVerificationEmail || '',
+      createdAccountsCount: this.getCreatedAccountsCount(),
       hasSandbox: this.hasSandboxAccess()
     };
   }
@@ -367,196 +357,179 @@ export class SocialService {
 
   async init() {
     try {
-      const [cfgRes, cfBase] = await Promise.all([
-        fetch('/api/firebase-config', { cache: 'no-store' }),
-        this._getCfBase()
-      ]);
-      if (!cfgRes.ok || !cfBase) {
+      const cfBase = await this._getCfBase();
+      if (!cfBase) {
         this._emit();
         return;
       }
-      const data = await cfgRes.json();
-      if (!data || !data.configured || !data.config) {
-        this._emit();
-        return;
-      }
-
-      // Lightweight auth-only import (ZERO Firestore SDK downloaded!)
-      const [appMod, authMod] = await Promise.all([
-        import('https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js'),
-        import('https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js')
-      ]);
-
-      const app = appMod.initializeApp(data.config);
-      this._auth = authMod.getAuth(app);
-      this._fb = { appMod, authMod };
       this.cloudEnabled = true;
-
-      authMod.onAuthStateChanged(this._auth, async (fbUser) => {
-        this._stopCloudSyncLoop();
-        this._cfSession = null;
-        if (!fbUser) {
-          this.user = null;
-          this.pendingVerificationEmail = '';
-          this.friends = [];
-          this.incomingRequests = [];
-          this.outgoingRequests = [];
-          this.roomInvites = [];
-          this._emit();
-          return;
-        }
-        try { await fbUser.reload(); } catch { /* ignore transient offline */ }
-        // Anti-fraud gate: reject any account whose real email has not been verified
-        if (!fbUser.emailVerified) {
-          this.user = null;
-          this.pendingVerificationEmail = fbUser.email || '';
-          this.friends = [];
-          this.incomingRequests = [];
-          this.outgoingRequests = [];
-          this.roomInvites = [];
-          this._emit();
-          return;
-        }
-        this.pendingVerificationEmail = '';
-        const preferred = this._pendingRegName || '';
-        this._pendingRegName = '';
-        const session = await this._verifyWithCloudflare(fbUser, preferred);
-        if (session && session.cfToken) {
+      const savedToken = this._loadSessionToken();
+      if (savedToken) {
+        const me = await this._cfFetch('/auth/me', 'GET', null, savedToken);
+        if (me && me.ok && this._applyAuthPayload(me)) {
           await this._syncFromCloudflare();
           this._startCloudSyncLoop();
+        } else {
+          this._saveSessionToken('');
         }
-      });
+      }
     } catch {
       this.cloudEnabled = false;
-      this._hydrateFromLocal();
     }
     this._emit();
   }
 
-  _mapAuthError(err, isSignup = false) {
-    const code = String((err && err.code) || '');
-    if (code === 'auth/email-already-in-use') return 'Ese correo ya está registrado. Usa INICIAR SESIÓN.';
-    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') return 'Correo o contraseña incorrectos.';
-    if (code === 'auth/invalid-email') return 'El formato del correo no es válido.';
-    if (code === 'auth/weak-password') return 'La contraseña debe tener al menos 6 caracteres.';
-    if (code === 'auth/operation-not-allowed') return 'El registro por correo no está habilitado.';
-    if (code === 'auth/unauthorized-domain') return 'Este dominio no está autorizado.';
-    if (code === 'auth/too-many-requests') return 'Demasiados intentos. Espera un momento e intenta de nuevo.';
-    if (code === 'auth/network-request-failed') return 'Error de red. Revisa tu conexión.';
-    return isSignup ? 'No se pudo crear la cuenta. Revisa tus datos.' : 'No se pudo iniciar sesión. Verifica tus datos.';
-  }
-
-  async signIn(email, password) {
-    const cleanEmail = String(email || '').trim();
-    const cleanPass = String(password || '');
-    if (!cleanEmail || !cleanPass) {
-      return { ok: false, message: 'Completa correo y contraseña.' };
-    }
-    if (!this.cloudEnabled) {
-      return { ok: false, message: 'El inicio de sesión requiere conexión al servidor de verificación de correo.' };
-    }
-    try {
-      const cred = await this._fb.authMod.signInWithEmailAndPassword(this._auth, cleanEmail, cleanPass);
-      try { await cred.user.reload(); } catch { /* ignore */ }
-      if (!cred.user.emailVerified) {
-        this.user = null;
-        this._cfSession = null;
-        this.pendingVerificationEmail = cred.user.email || cleanEmail;
-        this._emit();
-        return {
-          ok: false,
-          needsVerification: true,
-          message: 'Debes verificar tu correo real desde el enlace enviado a tu bandeja de entrada antes de iniciar sesión.'
-        };
-      }
-      this.pendingVerificationEmail = '';
-      const session = await this._verifyWithCloudflare(cred.user);
-      if (session && session.cfToken) {
-        await this._syncFromCloudflare();
-        this._startCloudSyncLoop();
-      }
-      return { ok: true, message: 'Sesión iniciada.' };
-    } catch (err) {
-      return { ok: false, message: this._mapAuthError(err, false) };
-    }
-  }
-
-  async registerAccount(email, password, usernameRaw) {
-    const cleanEmail = String(email || '').trim();
-    const cleanPass = String(password || '');
+  // V8 Native Cloudflare Signup: ONLY unique username + password (max 2 accounts)
+  async registerAccount(usernameRaw, passwordRaw) {
     const username = cleanUsername(usernameRaw);
+    const password = String(passwordRaw || '');
     if (!USERNAME_RE.test(username)) {
       return { ok: false, message: 'El usuario debe tener 3 a 16 letras, números, _ o -.' };
     }
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-      return { ok: false, message: 'Ingresa un correo electrónico real y válido.' };
-    }
-    if (cleanPass.length < 6) {
+    if (password.length < 6 || password.length > 64) {
       return { ok: false, message: 'La contraseña debe tener al menos 6 caracteres.' };
     }
+    if (this.getCreatedAccountsCount() >= 2) {
+      return { ok: false, message: 'Límite alcanzado: solo puedes crear un máximo de 2 cuentas.' };
+    }
     if (!this.cloudEnabled) {
-      return { ok: false, message: 'El registro requiere conexión al servidor de verificación de correo.' };
+      const cfBase = await this._getCfBase();
+      if (!cfBase) return { ok: false, message: 'Sin conexión al servidor de cuentas.' };
+      this.cloudEnabled = true;
     }
-    try {
-      this._pendingRegName = username;
-      const cred = await this._fb.authMod.createUserWithEmailAndPassword(this._auth, cleanEmail, cleanPass);
-      if (this._fb.authMod.updateProfile) {
-        await this._fb.authMod.updateProfile(cred.user, { displayName: username }).catch(() => {});
+    const res = await this._cfFetch('/auth/register', 'POST', {
+      username,
+      password,
+      deviceId: this._deviceId
+    });
+    if (res && res.ok && this._applyAuthPayload(res)) {
+      this._recordCreatedAccount(res.uid);
+      await this._syncFromCloudflare();
+      this._startCloudSyncLoop();
+      return { ok: true, message: `¡Bienvenido, ${username}! Cuenta creada.` };
+    }
+    return { ok: false, message: (res && res.message) || 'No se pudo crear la cuenta.' };
+  }
+
+  // V8 Login: supports native Cloudflare username+password AND legacy verified email accounts seamlessly
+  async signIn(identifierRaw, passwordRaw) {
+    const id = String(identifierRaw || '').trim();
+    const pass = String(passwordRaw || '');
+    if (!id || !pass) {
+      return { ok: false, message: 'Ingresa tu usuario y contraseña.' };
+    }
+    if (!this.cloudEnabled) {
+      const cfBase = await this._getCfBase();
+      if (!cfBase) return { ok: false, message: 'Sin conexión al servidor de cuentas.' };
+      this.cloudEnabled = true;
+    }
+
+    // 1. Try native Cloudflare V8 login first
+    const res = await this._cfFetch('/auth/login', 'POST', { username: id, password: pass });
+    if (res && res.ok && this._applyAuthPayload(res)) {
+      await this._syncFromCloudflare();
+      this._startCloudSyncLoop();
+      return { ok: true, message: `Sesión iniciada como ${this.user.username}.` };
+    }
+
+    // 2. If user typed an email (@), seamlessly check legacy verified Firebase Auth account
+    if (id.includes('@')) {
+      const fbReady = await this._ensureLazyFirebaseAuth();
+      if (fbReady) {
+        try {
+          const cred = await this._fb.authMod.signInWithEmailAndPassword(this._auth, id, pass);
+          try { await cred.user.reload(); } catch { /* ignore */ }
+          if (!cred.user.emailVerified) {
+            this.pendingVerificationEmail = cred.user.email || id;
+            this._emit();
+            return { ok: false, needsVerification: true, message: 'Verifica tu correo desde el enlace enviado antes de iniciar sesión.' };
+          }
+          const idToken = await cred.user.getIdToken(true);
+          const sessRes = await this._cfFetch('/auth/session', 'POST', {
+            idToken,
+            username: cred.user.displayName || ''
+          });
+          if (sessRes && sessRes.ok && this._applyAuthPayload(sessRes)) {
+            this.pendingVerificationEmail = '';
+            await this._syncFromCloudflare();
+            this._startCloudSyncLoop();
+            return { ok: true, message: `Sesión iniciada como ${this.user.username}.` };
+          }
+        } catch {
+          // Fall through to unified invalid credentials message
+        }
       }
-      if (this._fb.authMod.sendEmailVerification) {
-        await this._fb.authMod.sendEmailVerification(cred.user);
+    }
+
+    return { ok: false, message: (res && res.message) || 'Usuario o contraseña incorrectos.' };
+  }
+
+  // Security: add or update recovery email (optionally verified)
+  async setRecoveryEmail(emailRaw) {
+    if (!this.user || !this._cfSession) return { ok: false, message: 'Inicia sesión primero.' };
+    const email = String(emailRaw || '').trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      return { ok: false, message: 'Ingresa un correo electrónico válido.' };
+    }
+    const res = await this._cfFetch('/auth/security/email', 'POST', { email });
+    if (res && res.ok) {
+      this.user.recoveryEmail = res.recoveryEmail || email;
+      this.user.email = this.user.recoveryEmail;
+      this.user.emailVerified = Boolean(res.emailVerified);
+      if (res.cfToken) {
+        this._cfSession.cfToken = res.cfToken;
+        this._cfSession.sandbox = Boolean(res.sandbox);
+        this._cfSession.crown = Boolean(res.crown);
+        this._saveSessionToken(res.cfToken);
       }
-      this.user = null;
-      this._cfSession = null;
-      this.pendingVerificationEmail = cleanEmail;
+      this._upsertSavedAccount(this.user);
       this._emit();
-      return {
-        ok: true,
-        needsVerification: true,
-        message: 'Te enviamos un correo de verificación. Abre el enlace en tu bandeja de entrada y luego presiona "YA VERIFIQUÉ".'
-      };
-    } catch (err) {
-      this._pendingRegName = '';
-      return { ok: false, message: this._mapAuthError(err, true) };
+      return { ok: true, message: res.message || 'Correo de recuperación guardado.' };
     }
+    return { ok: false, message: (res && res.message) || 'No se pudo guardar el correo.' };
   }
 
-  async resendVerificationEmail() {
-    if (!this.cloudEnabled || !this._auth || !this._auth.currentUser) {
-      return { ok: false, message: 'Inicia sesión primero con tu correo y contraseña para reenviar el enlace.' };
+  // Security: change password while logged in
+  async changePassword(currentPassword, newPassword) {
+    if (!this.user || !this._cfSession) return { ok: false, message: 'Inicia sesión primero.' };
+    const res = await this._cfFetch('/auth/security/password', 'POST', {
+      currentPassword: String(currentPassword || ''),
+      newPassword: String(newPassword || '')
+    });
+    if (res && res.ok) {
+      return { ok: true, message: res.message || 'Contraseña actualizada.' };
     }
-    try {
-      if (this._fb.authMod.sendEmailVerification) {
-        await this._fb.authMod.sendEmailVerification(this._auth.currentUser);
-      }
-      return { ok: true, message: 'Enlace de verificación reenviado. Revisa tu bandeja de entrada y spam.' };
-    } catch (err) {
-      return { ok: false, message: this._mapAuthError(err, false) };
-    }
+    return { ok: false, message: (res && res.message) || 'No se pudo cambiar la contraseña.' };
   }
 
-  async checkEmailVerified() {
-    if (!this.cloudEnabled || !this._auth || !this._auth.currentUser) {
-      return { ok: false, message: 'Inicia sesión con tu correo y contraseña.' };
+  // Security: generate 6 single-use recovery codes
+  async generateRecoveryCodes() {
+    if (!this.user || !this._cfSession) return { ok: false, message: 'Inicia sesión primero.' };
+    const res = await this._cfFetch('/auth/security/recovery-codes', 'POST', {});
+    if (res && res.ok && Array.isArray(res.codes)) {
+      this.user.recoveryCodesLeft = res.codes.length;
+      this._emit();
+      return { ok: true, codes: res.codes, message: res.message || 'Códigos de recuperación generados.' };
     }
-    try {
-      const fbUser = this._auth.currentUser;
-      await fbUser.reload();
-      if (!fbUser.emailVerified) {
-        return { ok: false, message: 'Tu correo aún no aparece verificado. Abre el enlace enviado a tu correo.' };
-      }
-      this.pendingVerificationEmail = '';
-      const preferred = this._pendingRegName || fbUser.displayName || '';
-      this._pendingRegName = '';
-      const session = await this._verifyWithCloudflare(fbUser, preferred);
-      if (session && session.cfToken) {
-        await this._syncFromCloudflare();
-        this._startCloudSyncLoop();
-      }
-      return { ok: true, message: '¡Correo verificado! Sesión activada.' };
-    } catch {
-      return { ok: false, message: 'No se pudo comprobar la verificación. Intenta de nuevo.' };
+    return { ok: false, message: (res && res.message) || 'No se pudieron generar los códigos.' };
+  }
+
+  // Public Password Reset using Username + Recovery Code
+  async recoverPasswordWithCode(username, recoveryCode, newPassword) {
+    if (!this.cloudEnabled) {
+      const cfBase = await this._getCfBase();
+      if (!cfBase) return { ok: false, message: 'Sin conexión al servidor.' };
+      this.cloudEnabled = true;
     }
+    const res = await this._cfFetch('/auth/recover', 'POST', {
+      username: String(username || '').trim(),
+      recoveryCode: String(recoveryCode || '').trim(),
+      newPassword: String(newPassword || '')
+    });
+    if (res && res.ok) {
+      return { ok: true, message: res.message || 'Contraseña restablecida. Inicia sesión ahora.' };
+    }
+    return { ok: false, message: (res && res.message) || 'No se pudo restablecer la contraseña.' };
   }
 
   async updateUsername(usernameRaw) {
@@ -564,18 +537,8 @@ export class SocialService {
     if (!USERNAME_RE.test(username)) {
       return { ok: false, message: 'El usuario debe tener 3 a 16 caracteres (letras, números, _ o -).' };
     }
-    if (!this.user) {
+    if (!this.user || !this._cfSession) {
       return { ok: false, message: 'Primero inicia sesión.' };
-    }
-    if (!this.cloudEnabled || this.user.isLocal) {
-      this.user.username = username;
-      if (this._localState && this._localState.user) {
-        this._localState.user.username = username;
-        this._saveLocalState();
-      }
-      this._upsertSavedAccount(this.user);
-      this._emit();
-      return { ok: true, message: `Usuario actualizado: ${username}` };
     }
     const res = await this._cfFetch('/social/username', 'POST', { username });
     if (res && res.ok) {
@@ -584,28 +547,13 @@ export class SocialService {
       this._emit();
       return { ok: true, message: res.message || `Usuario actualizado: ${username}` };
     }
-    return { ok: false, message: (res && res.message) || 'No se pudo actualizar el nombre.' };
+    return { ok: false, message: (res && res.message) || 'Ese nombre ya está en uso.' };
   }
 
   switchAccount(uid) {
     const acc = this.savedAccounts.find((a) => a.uid === uid);
     if (!acc) return { ok: false, message: 'Cuenta no encontrada.' };
-    if (!this.cloudEnabled) {
-      this._localState.user = {
-        uid: acc.uid,
-        username: acc.username,
-        friendCode: acc.friendCode,
-        email: acc.email || '',
-        status: 'online',
-        currentMatch: null,
-        isLocal: true
-      };
-      this._saveLocalState();
-      this._hydrateFromLocal();
-      this._emit();
-      return { ok: true, message: `Cuenta activa: ${acc.username}` };
-    }
-    return { ok: true, email: acc.email || '', message: 'Ingresa la contraseña para cambiar de cuenta.' };
+    return { ok: true, username: acc.username, email: acc.email || '', message: `Ingresa la contraseña de ${acc.username}.` };
   }
 
   async signOut() {
@@ -614,60 +562,23 @@ export class SocialService {
       await this.setPresence('offline', null);
     }
     this._cfSession = null;
+    this._saveSessionToken('');
+    this.user = null;
+    this.friends = [];
+    this.incomingRequests = [];
+    this.outgoingRequests = [];
+    this.roomInvites = [];
     this.pendingVerificationEmail = '';
-    if (this.cloudEnabled && this._auth) {
+    if (this._auth && this._fb && this._fb.authMod) {
       await this._fb.authMod.signOut(this._auth).catch(() => {});
-    } else {
-      const uid = `local_${Math.random().toString(36).slice(2, 10)}`;
-      this._localState.user = {
-        uid,
-        username: 'Operador',
-        friendCode: makeCode('VF-', 6),
-        email: '',
-        status: 'online',
-        currentMatch: null,
-        isLocal: true
-      };
-      this._saveLocalState();
-      this._hydrateFromLocal();
-      this._emit();
     }
+    this._emit();
   }
 
   async sendFriendRequest(queryRaw) {
     const q = String(queryRaw || '').trim();
     if (!q) return { ok: false, message: 'Escribe un ID VF-XXXXXX o un usuario.' };
-    if (!this.user) return { ok: false, message: 'Inicia sesión primero.' };
-
-    const upper = q.toUpperCase();
-    const isCode = FRIEND_CODE_RE.test(upper);
-
-    if (!this.cloudEnabled || this.user.isLocal) {
-      if (upper === this.user.friendCode || q.toLowerCase() === this.user.username.toLowerCase()) {
-        return { ok: false, message: 'No puedes agregarte a ti mismo.' };
-      }
-      const targetName = isCode ? `Jugador_${upper.slice(3, 7)}` : cleanUsername(q);
-      if (!targetName || targetName.length < 3) {
-        return { ok: false, message: 'ID o nombre no válido.' };
-      }
-      const targetCode = isCode ? upper : makeCode('VF-', 6);
-      const req = {
-        id: `local_req_${Date.now()}`,
-        fromUid: this.user.uid,
-        fromName: this.user.username,
-        fromCode: this.user.friendCode,
-        toUid: `peer_${targetCode}`,
-        toName: targetName,
-        toCode: targetCode,
-        status: 'pending'
-      };
-      this._localState.outgoingRequests = [req, ...(this._localState.outgoingRequests || [])].slice(0, 12);
-      this._saveLocalState();
-      this._hydrateFromLocal();
-      this._emit();
-      return { ok: true, message: `Solicitud guardada para ${targetName}.` };
-    }
-
+    if (!this.user || !this._cfSession) return { ok: false, message: 'Inicia sesión primero.' };
     const res = await this._cfFetch('/social/friend-request', 'POST', { query: q });
     if (res && res.ok) {
       await this._syncFromCloudflare();
@@ -677,24 +588,7 @@ export class SocialService {
   }
 
   async respondFriendRequest(reqId, accept) {
-    if (!this.user) return { ok: false, message: 'Inicia sesión primero.' };
-    if (!this.cloudEnabled || this.user.isLocal) {
-      const req = (this._localState.incomingRequests || []).find((r) => r.id === reqId);
-      this._localState.incomingRequests = (this._localState.incomingRequests || []).filter((r) => r.id !== reqId);
-      if (accept && req) {
-        this._localState.friends = [{
-          uid: req.fromUid,
-          username: req.fromName,
-          friendCode: req.fromCode,
-          status: 'online',
-          currentMatch: null
-        }, ...(this._localState.friends || [])];
-      }
-      this._saveLocalState();
-      this._hydrateFromLocal();
-      this._emit();
-      return { ok: true, message: accept ? 'Amigo agregado.' : 'Solicitud rechazada.' };
-    }
+    if (!this.user || !this._cfSession) return { ok: false, message: 'Inicia sesión primero.' };
     const res = await this._cfFetch('/social/friend-respond', 'POST', { reqId, accept: Boolean(accept) });
     if (res && res.ok) {
       await this._syncFromCloudflare();
@@ -704,7 +598,7 @@ export class SocialService {
   }
 
   async sendRoomInvite(friendUid, roomInfo = {}) {
-    if (!this.user) return { ok: false, message: 'Inicia sesión primero.' };
+    if (!this.user || !this._cfSession) return { ok: false, message: 'Inicia sesión primero.' };
     const roomCode = (roomInfo.roomCode || this.activeRoom || makeRoomCode()).toUpperCase().slice(0, 16);
     this.activeRoom = roomCode;
     const payload = {
@@ -713,11 +607,6 @@ export class SocialService {
       mapTitle: String(roomInfo.mapTitle || 'Polvo').slice(0, 24),
       mode: roomInfo.mode === 'ffa' ? 'ffa' : 'tdm'
     };
-
-    if (!this.cloudEnabled || this.user.isLocal) {
-      this._emit();
-      return { ok: true, roomCode, message: `Invitación preparada para sala ${roomCode}.` };
-    }
     const res = await this._cfFetch('/social/room-invite', 'POST', { friendUid, roomInfo: payload });
     if (res && res.ok) {
       return { ok: true, roomCode: res.roomCode || roomCode, message: res.message || `Invitación enviada (sala ${roomCode}).` };
@@ -727,14 +616,7 @@ export class SocialService {
 
   async respondRoomInvite(inviteId, accept) {
     const inv = this.roomInvites.find((i) => i.id === inviteId);
-    if (!this.cloudEnabled || !this.user || this.user.isLocal) {
-      this._localState.roomInvites = (this._localState.roomInvites || []).filter((i) => i.id !== inviteId);
-      if (accept && inv) this.activeRoom = inv.roomCode;
-      this._saveLocalState();
-      this._hydrateFromLocal();
-      this._emit();
-      return { ok: true, invite: inv };
-    }
+    if (!this.user || !this._cfSession) return { ok: false, message: 'Inicia sesión primero.' };
     const res = await this._cfFetch('/social/invite-respond', 'POST', { inviteId, accept: Boolean(accept) });
     if (res && res.ok) {
       const target = res.invite || inv;
@@ -753,19 +635,9 @@ export class SocialService {
       mapTitle: String(matchInfo.mapTitle || 'Polvo').slice(0, 24),
       roomCode: String(matchInfo.roomCode || this.activeRoom || '').slice(0, 16)
     } : null;
-
-    if (!this.user) return;
+    if (!this.user || !this._cfSession) return;
     this.user.status = safeStatus;
     this.user.currentMatch = cleanMatch;
-
-    if (!this.cloudEnabled || this.user.isLocal) {
-      if (this._localState && this._localState.user) {
-        this._localState.user.status = safeStatus;
-        this._localState.user.currentMatch = cleanMatch;
-        this._saveLocalState();
-      }
-      return;
-    }
     await this._cfFetch('/social/presence', 'POST', { status: safeStatus, currentMatch: cleanMatch }).catch(() => {});
   }
 }
