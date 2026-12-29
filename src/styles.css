@@ -4405,3 +4405,42 @@ input[type="range"] {
   border-color: rgba(248, 113, 113, 0.7);
   color: #fecaca;
 }
+
+.social-verify-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  background: rgba(113, 63, 18, 0.28);
+  color: #fef9c3;
+}
+
+.social-verify-box[hidden] {
+  display: none;
+}
+
+.social-verify-title {
+  font-family: var(--vf-font-mono);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #fde047;
+  margin-bottom: 4px;
+}
+
+.social-verify-text {
+  font-size: 0.78rem;
+  color: #fef08a;
+  line-height: 1.35;
+}
+
+.vf-crown-svg {
+  width: 15px;
+  height: 15px;
+  color: #facc15;
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 4px;
+  filter: drop-shadow(0 0 4px rgba(250, 204, 21, 0.55));
+}

@@ -2,11 +2,14 @@ import { DurableObject } from "cloudflare:workers";
 import wasmModule from "./vf_mp_server.wasm";
 
 const MAX_INCOMING_BYTES = 128;
+const MAX_AUTH_BODY_BYTES = 4096;
 const IDLE_ALARM_MS = 120_000;
 const SHORT_ALARM_MS = 3_600;
+const PERSIST_MIN_INTERVAL_MS = 8_000;
 const MAX_CONNS_PER_IP = 3;
 const MAX_VIOLATIONS_PER_CONN = 12;
 const OP_JOIN = 0x01;
+const OP_HOST_ACTION = 0x08;
 const OP_ERROR = 0x88;
 const OP_KICKED = 0x8C;
 const OP_BANNED = 0x8D;
@@ -14,7 +17,12 @@ const BAN_REASON_FLOOD = 5;
 const FLOOD_BAN_MIN = 30;
 const ROOM_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{1,15}$/;
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{6,48}$/;
+const USERNAME_RE = /^[A-Za-z0-9_-]{3,16}$/;
+const FRIEND_CODE_RE = /^VF-[A-Z0-9]{6}$/;
 const GLOBAL_BANS_DO_NAME = "__GLOBAL_BANS__";
+const AUTH_STORE_DO_NAME = "__AUTH_STORE__";
+const FIREBASE_JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+const CF_SESSION_TTL_SEC = 6 * 3600; // 6 hours
 
 const TARGET_BROADCAST = 0;
 const TARGET_UNICAST = 1;
@@ -25,12 +33,18 @@ const EDGE_RL_WINDOW_MS = 30_000;
 const EDGE_RL_MAX_REQ = 45;
 const _edgeRateMap = new Map();
 
+// Edge negative cache for clean ban checks (30s TTL cuts __GLOBAL_BANS__ DO calls by ~80%)
+const CLEAN_BAN_CACHE_MS = 30_000;
+const _cleanBanCache = new Map();
+
+// Cached Google JWKS keys (1-hour TTL per isolate for <1ms RS256 verification)
+let _jwksCache = { keys: new Map(), expiresAt: 0 };
+let _hmacKeyCache = { secret: "", key: null };
+
 function checkEdgeRateLimit(ipKey) {
   if (!ipKey) return true;
   const now = Date.now();
-  if (_edgeRateMap.size > 2048) {
-    _edgeRateMap.clear();
-  }
+  if (_edgeRateMap.size > 2048) _edgeRateMap.clear();
   const rec = _edgeRateMap.get(ipKey);
   if (!rec || now >= rec.resetAt) {
     _edgeRateMap.set(ipKey, { count: 1, resetAt: now + EDGE_RL_WINDOW_MS });
@@ -40,16 +54,179 @@ function checkEdgeRateLimit(ipKey) {
   return rec.count <= EDGE_RL_MAX_REQ;
 }
 
+function getCleanBanCached(ipHash, cid) {
+  const key = `${ipHash}|${cid}`;
+  const exp = _cleanBanCache.get(key);
+  if (exp && Date.now() < exp) return true;
+  if (exp) _cleanBanCache.delete(key);
+  return false;
+}
+
+function markCleanBanCached(ipHash, cid) {
+  if (_cleanBanCache.size > 2048) _cleanBanCache.clear();
+  _cleanBanCache.set(`${ipHash}|${cid}`, Date.now() + CLEAN_BAN_CACHE_MS);
+}
+
+function invalidateCleanBanCache(ipHash, cid) {
+  _cleanBanCache.delete(`${ipHash}|${cid}`);
+  if (ipHash) _cleanBanCache.delete(`${ipHash}|`);
+}
+
 async function sha256Hex16(input) {
   if (!input) return "";
   const data = new TextEncoder().encode(`vf-mp-v75:${input}`);
   const hash = await crypto.subtle.digest("SHA-256", data);
   const arr = new Uint8Array(hash);
   let out = "";
-  for (let i = 0; i < 8; i++) {
-    out += arr[i].toString(16).padStart(2, "0");
-  }
+  for (let i = 0; i < 8; i++) out += arr[i].toString(16).padStart(2, "0");
   return out;
+}
+
+function b64UrlEncode(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64UrlDecode(str) {
+  const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
+  const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + pad;
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function getHmacKey(secret) {
+  if (!secret || secret.length < 16) return null;
+  if (_hmacKeyCache.secret === secret && _hmacKeyCache.key) return _hmacKeyCache.key;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"]
+  );
+  _hmacKeyCache = { secret, key };
+  return key;
+}
+
+async function signCfSessionToken(payloadObj, secret) {
+  const key = await getHmacKey(secret);
+  if (!key) return "";
+  const payloadBytes = new TextEncoder().encode(JSON.stringify(payloadObj));
+  const payloadB64 = b64UrlEncode(payloadBytes);
+  const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadB64));
+  const sigB64 = b64UrlEncode(new Uint8Array(sigBuf));
+  return `${payloadB64}.${sigB64}`;
+}
+
+async function verifyCfSessionToken(token, secret) {
+  if (!token || typeof token !== "string" || token.length > 512) return null;
+  const key = await getHmacKey(secret);
+  if (!key) return null;
+  const dot = token.indexOf(".");
+  if (dot <= 0 || dot >= token.length - 1) return null;
+  const payloadB64 = token.slice(0, dot);
+  const sigB64 = token.slice(dot + 1);
+  try {
+    const sigBytes = b64UrlDecode(sigB64);
+    const valid = await crypto.subtle.verify("HMAC", key, sigBytes, new TextEncoder().encode(payloadB64));
+    if (!valid) return null;
+    const payload = JSON.parse(new TextDecoder().decode(b64UrlDecode(payloadB64)));
+    if (!payload || typeof payload.exp !== "number" || payload.exp <= Math.floor(Date.now() / 1000)) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+async function getFirebasePublicKey(kid) {
+  const now = Date.now();
+  if (_jwksCache.expiresAt > now && _jwksCache.keys.has(kid)) {
+    return _jwksCache.keys.get(kid);
+  }
+  const res = await fetch(FIREBASE_JWKS_URL, { cf: { cacheTtl: 3600, cacheEverything: true } });
+  if (!res.ok) return null;
+  const data = await res.json();
+  const list = Array.isArray(data && data.keys) ? data.keys : [];
+  const nextMap = new Map();
+  for (const jwk of list) {
+    if (!jwk || !jwk.kid || jwk.kty !== "RSA") continue;
+    try {
+      const cryptoKey = await crypto.subtle.importKey(
+        "jwk",
+        jwk,
+        { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+        false,
+        ["verify"]
+      );
+      nextMap.set(jwk.kid, cryptoKey);
+    } catch { /* skip malformed jwk */ }
+  }
+  _jwksCache = { keys: nextMap, expiresAt: now + 3_600_000 };
+  return nextMap.get(kid) || null;
+}
+
+async function verifyFirebaseIdToken(idToken, projectId) {
+  if (!idToken || typeof idToken !== "string" || idToken.length > 3500 || !projectId) {
+    return { ok: false, error: "invalid_token" };
+  }
+  const parts = idToken.split(".");
+  if (parts.length !== 3) return { ok: false, error: "invalid_token" };
+  try {
+    const header = JSON.parse(new TextDecoder().decode(b64UrlDecode(parts[0])));
+    const payload = JSON.parse(new TextDecoder().decode(b64UrlDecode(parts[1])));
+    if (!header || header.alg !== "RS256" || typeof header.kid !== "string") {
+      return { ok: false, error: "invalid_header" };
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expectedIss = `https://securetoken.google.com/${projectId}`;
+    if (payload.aud !== projectId || payload.iss !== expectedIss) {
+      return { ok: false, error: "invalid_audience" };
+    }
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec - 15) {
+      return { ok: false, error: "token_expired" };
+    }
+    if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) {
+      return { ok: false, error: "invalid_iat" };
+    }
+    if (typeof payload.sub !== "string" || payload.sub.length < 4 || payload.sub.length > 128) {
+      return { ok: false, error: "invalid_sub" };
+    }
+
+    const pubKey = await getFirebasePublicKey(header.kid);
+    if (!pubKey) return { ok: false, error: "unknown_key" };
+    const signedData = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const sigBytes = b64UrlDecode(parts[2]);
+    const validSig = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", pubKey, sigBytes, signedData);
+    if (!validSig) return { ok: false, error: "bad_signature" };
+
+    if (payload.email_verified !== true) {
+      return { ok: false, error: "email_not_verified" };
+    }
+    return {
+      ok: true,
+      uid: payload.sub,
+      email: typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "",
+      name: typeof payload.name === "string" ? payload.name.trim() : ""
+    };
+  } catch {
+    return { ok: false, error: "invalid_token" };
+  }
+}
+
+function isElevatedEmail(email, env) {
+  if (!email || !env || !env.ADMIN_EMAILS) return false;
+  const target = String(email).trim().toLowerCase();
+  if (!target) return false;
+  const allowed = String(env.ADMIN_EMAILS)
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return allowed.includes(target);
 }
 
 function sanitizeClientId(raw) {
@@ -65,7 +242,6 @@ function isAllowedOrigin(origin, env) {
   } catch {
     return false;
   }
-  // Strictly enforce HTTPS, no userinfo (@evil.com tricks), no path/query/hash
   if (parsed.protocol !== "https:") return false;
   if (parsed.username || parsed.password) return false;
   if (parsed.pathname !== "/" || parsed.search || parsed.hash) return false;
@@ -96,8 +272,8 @@ function getSecurityHeaders(request, env) {
     : (allowedList[0] || "https://juego-de-guerra.vercel.app");
   return {
     "Access-Control-Allow-Origin": allowOrigin,
-    "Access-Control-Allow-Methods": "GET, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Vary": "Origin",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
     "X-Content-Type-Options": "nosniff",
@@ -125,6 +301,15 @@ function encodeBanFrame(reasonCode, durationMin) {
   return frame;
 }
 
+function makeFriendCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const rnd = new Uint8Array(6);
+  crypto.getRandomValues(rnd);
+  let out = "VF-";
+  for (let i = 0; i < 6; i++) out += chars[rnd[i] % chars.length];
+  return out;
+}
+
 export class MatchRoom extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -136,6 +321,7 @@ export class MatchRoom extends DurableObject {
     this.outPtr = 0;
     this.statePtr = 0;
     this.dirty = false;
+    this._lastPersistMs = 0;
     this._alarmAtMs = 0;
     this._violations = new Map();
 
@@ -155,6 +341,15 @@ export class MatchRoom extends DurableObject {
           reason INTEGER NOT NULL DEFAULT 1,
           expires_at INTEGER NOT NULL,
           created_at INTEGER NOT NULL
+        )
+      `);
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS user_profiles (
+          uid TEXT PRIMARY KEY,
+          username TEXT NOT NULL,
+          friend_code TEXT NOT NULL,
+          email_hash TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
         )
       `);
       this._initWasm();
@@ -196,6 +391,29 @@ export class MatchRoom extends DurableObject {
     };
   }
 
+  _upsertProfile(uid, usernameRaw, friendCodeRaw, emailHash) {
+    const existing = this.ctx.storage.sql
+      .exec("SELECT uid, username, friend_code FROM user_profiles WHERE uid = ?", uid)
+      .toArray()[0];
+    const cleanName = String(usernameRaw || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16);
+    const username = USERNAME_RE.test(cleanName)
+      ? cleanName
+      : (existing ? existing.username : `Op${uid.slice(0, 5)}`);
+    const friendCode = existing
+      ? existing.friend_code
+      : (FRIEND_CODE_RE.test(friendCodeRaw || "") ? friendCodeRaw : makeFriendCode());
+    const nowMs = Date.now();
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO user_profiles (uid, username, friend_code, email_hash, updated_at) VALUES (?, ?, ?, ?, ?)",
+      uid,
+      username,
+      friendCode,
+      emailHash || "",
+      nowMs
+    );
+    return { uid, username, friendCode, updatedAt: nowMs };
+  }
+
   _checkLocalBan(ipHash, cid) {
     const nowMs = Date.now();
     const keys = [];
@@ -224,6 +442,7 @@ export class MatchRoom extends DurableObject {
     const nowMs = Date.now();
     const durMin = Math.max(1, Math.min(43_200, Number(durationMin) || 1440));
     const expiresAt = nowMs + durMin * 60_000;
+    invalidateCleanBanCache(ipHash, cid);
     if (ipHash) {
       this.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO banned_clients (ban_key, reason, expires_at, created_at) VALUES (?, ?, ?, ?)",
@@ -260,7 +479,7 @@ export class MatchRoom extends DurableObject {
         globalStub.fetch(`https://internal/__bans/add?${qs.toString()}`, { method: "POST" }).catch(() => {})
       );
     } catch {
-      // Best-effort global sync; local SQLite ban is already persisted.
+      // Local SQLite ban is already persisted.
     }
   }
 
@@ -283,8 +502,10 @@ export class MatchRoom extends DurableObject {
     return sockets.length;
   }
 
-  _persistState() {
+  _persistState(force = false) {
     if (!this.dirty || !this.wasm) return;
+    const nowMs = Date.now();
+    if (!force && (nowMs - this._lastPersistMs) < PERSIST_MIN_INTERVAL_MS) return;
     const len = this.wasm.mp_export_state();
     if (len <= 0) return;
     const info = this._getRoomInfo();
@@ -294,8 +515,9 @@ export class MatchRoom extends DurableObject {
       info.modeNum,
       info.mapId,
       copy,
-      Date.now()
+      nowMs
     );
+    this._lastPersistMs = nowMs;
     this.dirty = false;
   }
 
@@ -348,8 +570,7 @@ export class MatchRoom extends DurableObject {
               pid,
               reason,
               durationMin: durMin,
-              ipHash: att.ipHash || "",
-              cid: att.cid ? att.cid.slice(0, 12) : ""
+              ipHash: att.ipHash || ""
             }));
             this._violations.delete(pid);
             ws.close(4003, "Banned by Anti-Cheat");
@@ -365,18 +586,33 @@ export class MatchRoom extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
 
-    // Internal-only global ban DB endpoints (invoked exclusively via DO stub from Worker)
-    if (url.hostname === "internal" && url.pathname.startsWith("/__bans/")) {
-      const ipHash = (url.searchParams.get("ipHash") || "").slice(0, 32);
-      const cid = sanitizeClientId(url.searchParams.get("cid") || "");
-      if (url.pathname === "/__bans/check") {
-        return Response.json(this._checkLocalBan(ipHash, cid));
+    // Internal-only DO endpoints (invoked exclusively via DO stub from Worker)
+    if (url.hostname === "internal") {
+      if (url.pathname.startsWith("/__bans/")) {
+        const ipHash = (url.searchParams.get("ipHash") || "").slice(0, 32);
+        const cid = sanitizeClientId(url.searchParams.get("cid") || "");
+        if (url.pathname === "/__bans/check") {
+          return Response.json(this._checkLocalBan(ipHash, cid));
+        }
+        if (url.pathname === "/__bans/add" && request.method === "POST") {
+          const reason = Number(url.searchParams.get("reason") || 1);
+          const durationMin = Number(url.searchParams.get("durationMin") || 1440);
+          const rec = this._recordLocalBan(ipHash, cid, reason, durationMin);
+          return Response.json({ ok: true, ...rec });
+        }
       }
-      if (url.pathname === "/__bans/add" && request.method === "POST") {
-        const reason = Number(url.searchParams.get("reason") || 1);
-        const durationMin = Number(url.searchParams.get("durationMin") || 1440);
-        const rec = this._recordLocalBan(ipHash, cid, reason, durationMin);
-        return Response.json({ ok: true, ...rec });
+      if (url.pathname === "/__auth/profile" && request.method === "POST") {
+        const body = await request.json().catch(() => ({}));
+        if (!body || typeof body.uid !== "string" || body.uid.length < 4) {
+          return Response.json({ ok: false }, { status: 400 });
+        }
+        const profile = this._upsertProfile(
+          body.uid.slice(0, 128),
+          body.username || "",
+          body.friendCode || "",
+          body.emailHash || ""
+        );
+        return Response.json({ ok: true, profile });
       }
       return new Response("Not found", { status: 404 });
     }
@@ -406,7 +642,6 @@ export class MatchRoom extends DurableObject {
       return new Response("Expected WebSocket Upgrade", { status: 426 });
     }
 
-    // Mitigate Cross-Site WebSocket Hijacking (CSWSH) and unauthorized bot floods
     const origin = request.headers.get("Origin") || "";
     if (!isAllowedOrigin(origin, this.env)) {
       return new Response("Forbidden origin", { status: 403 });
@@ -416,20 +651,16 @@ export class MatchRoom extends DurableObject {
     const ipHash = await sha256Hex16(clientIp);
     const cid = sanitizeClientId(url.searchParams.get("cid") || "");
 
-    // Check room-local SQLite ban before allocating any slot
     const localBan = this._checkLocalBan(ipHash, cid);
     if (localBan.banned) {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       server.accept();
-      try {
-        server.send(encodeBanFrame(localBan.reason, localBan.remainingMin));
-      } catch { /* ignore */ }
+      try { server.send(encodeBanFrame(localBan.reason, localBan.remainingMin)); } catch { /* ignore */ }
       server.close(4003, "Banned by Anti-Cheat");
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Per-IP connection cap per room (prevents single-IP room-fill DoS)
     if (ipHash) {
       let sameIpCount = 0;
       for (const ws of this.ctx.getWebSockets()) {
@@ -443,11 +674,20 @@ export class MatchRoom extends DurableObject {
       }
     }
 
+    // Verify optional Cloudflare-signed session token for server-authoritative crown badge
+    const tokenParam = url.searchParams.get("token") || "";
+    let isElevated = false;
+    if (tokenParam && this.env.SESSION_SIGNING_SECRET) {
+      const verified = await verifyCfSessionToken(tokenParam, this.env.SESSION_SIGNING_SECRET);
+      if (verified && verified.r === 1) {
+        isElevated = true;
+      }
+    }
+
     const modeParam = url.searchParams.get("mode") === "ffa" ? 0 : 1;
     const mapParam = Math.max(0, Math.min(10, Number(url.searchParams.get("map") || 0) | 0));
     const isSpectator = url.searchParams.get("spectate") === "1" ? 1 : 0;
 
-    // Reset room config when the first real combatant joins an empty room
     if (this.wasm.mp_player_count() === 0 && !isSpectator) {
       this.wasm.mp_init_room(modeParam, mapParam, now);
     }
@@ -456,15 +696,18 @@ export class MatchRoom extends DurableObject {
     if (pid < 0) {
       return new Response(isSpectator ? "Spectator slots full" : "Room full", { status: 429 });
     }
+    if (isElevated && typeof this.wasm.mp_set_slot_admin === "function") {
+      this.wasm.mp_set_slot_admin(pid, 1);
+    }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
-    // WebSocket Hibernation API: keeps connections alive while DO sleeps between bursts.
     this.ctx.acceptWebSocket(server, [isSpectator ? `s:${pid}` : `p:${pid}`]);
     server.serializeAttachment({
       pid,
       isSpectator: Boolean(isSpectator),
+      isAdmin: isElevated,
       joined: false,
       ipHash,
       cid,
@@ -472,14 +715,13 @@ export class MatchRoom extends DurableObject {
     });
     this._violations.delete(pid);
     this.dirty = true;
-    this._persistState();
+    this._persistState(true);
     await this._scheduleNextAlarm();
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws, message) {
-    // Accept compact binary frames only; reject text or oversized payloads early.
     if (typeof message === "string") {
       ws.close(1003, "Binary frames only");
       return;
@@ -500,7 +742,6 @@ export class MatchRoom extends DurableObject {
     }
 
     const op = bytes[0];
-    // Reject non-JOIN packet floods on unjoined sockets
     if (!att.joined && op !== OP_JOIN) {
       const v = (this._violations.get(att.pid) || 0) + 2;
       this._violations.set(att.pid, v);
@@ -536,17 +777,17 @@ export class MatchRoom extends DurableObject {
       }
     }
 
-    // Piggyback throttled 15 Hz snapshot ticks onto incoming traffic (zero polling timers!).
     const tickLen = this.wasm.mp_tick(now);
     if (tickLen > 0) {
       this._dispatchOut(tickLen, 255);
     }
     const infoAfter = this._getRoomInfo();
     this.dirty = true;
-    const criticalOp = op === 0x01 || op === 0x03 || op === 0x04 || op === 0x06 || op === 0x08;
-    if (criticalOp || infoAfter.phase !== infoBefore.phase || infoAfter.round !== infoBefore.round) {
-      this._persistState();
-    }
+    // Free-Tier optimization: only force immediate SQLite write on structural state transitions
+    const forcePersist = op === OP_JOIN || op === OP_HOST_ACTION
+      || infoAfter.phase !== infoBefore.phase
+      || infoAfter.round !== infoBefore.round;
+    this._persistState(forcePersist);
     if (this.wasm.mp_needs_short_alarm() === 1) {
       await this._scheduleNextAlarm();
     }
@@ -561,7 +802,7 @@ export class MatchRoom extends DurableObject {
       const outLen = this.wasm.mp_player_disconnect(pid, Date.now() >>> 0);
       this._dispatchOut(outLen, pid);
       this.dirty = true;
-      this._persistState();
+      this._persistState(true);
     }
     try { ws.close(code, reason); } catch { /* ignore */ }
   }
@@ -586,7 +827,7 @@ export class MatchRoom extends DurableObject {
         this._dispatchOut(tickLen, 255);
         this.dirty = true;
       }
-      this._persistState();
+      this._persistState(true);
       await this._scheduleNextAlarm();
     }
   }
@@ -597,7 +838,6 @@ export default {
     const url = new URL(request.url);
     const headers = getSecurityHeaders(request, env);
 
-    // Enforce HTTPS/WSS exclusively
     if (url.protocol !== "https:") {
       if ((request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
         return new Response("HTTPS/WSS required", { status: 403, headers });
@@ -610,16 +850,7 @@ export default {
       return new Response(null, { status: 204, headers });
     }
 
-    // Strict HTTP method allow-list
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return Response.json(
-        { ok: false, error: "Method not allowed" },
-        { status: 405, headers: { ...headers, Allow: "GET, HEAD, OPTIONS" } }
-      );
-    }
-
-    // Reject oversized query strings or malformed paths early
-    if (url.pathname.length > 96 || url.search.length > 256) {
+    if (url.pathname.length > 96 || url.search.length > 512) {
       return Response.json({ ok: false, error: "Request URI too large" }, { status: 414, headers });
     }
 
@@ -631,6 +862,81 @@ export default {
       );
     }
 
+    // Verified Session & Cloudflare Profile Migration Endpoint (POST /auth/session)
+    if (url.pathname === "/auth/session") {
+      if (request.method !== "POST") {
+        return Response.json(
+          { ok: false, error: "Method not allowed" },
+          { status: 405, headers: { ...headers, Allow: "POST, OPTIONS" } }
+        );
+      }
+      const origin = request.headers.get("Origin") || "";
+      if (!isAllowedOrigin(origin, env)) {
+        return Response.json({ ok: false, error: "Forbidden origin" }, { status: 403, headers });
+      }
+      const rawBody = await request.text();
+      if (!rawBody || rawBody.length > MAX_AUTH_BODY_BYTES) {
+        return Response.json({ ok: false, error: "Invalid payload" }, { status: 400, headers });
+      }
+      let body;
+      try { body = JSON.parse(rawBody); } catch {
+        return Response.json({ ok: false, error: "Invalid JSON" }, { status: 400, headers });
+      }
+
+      const projectId = String(env.FIREBASE_PROJECT_ID || "").trim();
+      const verified = await verifyFirebaseIdToken(body.idToken, projectId);
+      if (!verified.ok) {
+        const st = verified.error === "email_not_verified" ? 403 : 401;
+        return Response.json({ ok: false, error: verified.error }, { status: st, headers });
+      }
+
+      const emailHash = await sha256Hex16(verified.email);
+      const authStub = env.MATCH_ROOMS.getByName(AUTH_STORE_DO_NAME);
+      let profile = null;
+      try {
+        const pRes = await authStub.fetch("https://internal/__auth/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            uid: verified.uid,
+            username: body.username || verified.name || "",
+            friendCode: body.friendCode || "",
+            emailHash
+          })
+        });
+        if (pRes.ok) {
+          const pd = await pRes.json();
+          if (pd && pd.ok) profile = pd.profile;
+        }
+      } catch { /* non-fatal */ }
+
+      const elevated = isElevatedEmail(verified.email, env);
+      const expSec = Math.floor(Date.now() / 1000) + CF_SESSION_TTL_SEC;
+      const cfToken = env.SESSION_SIGNING_SECRET
+        ? await signCfSessionToken({ uid: verified.uid, exp: expSec, r: elevated ? 1 : 0 }, env.SESSION_SIGNING_SECRET)
+        : "";
+
+      return Response.json(
+        {
+          ok: true,
+          uid: verified.uid,
+          emailVerified: true,
+          sandbox: elevated,
+          crown: elevated,
+          cfToken,
+          profile
+        },
+        { headers }
+      );
+    }
+
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return Response.json(
+        { ok: false, error: "Method not allowed" },
+        { status: 405, headers: { ...headers, Allow: "GET, HEAD, OPTIONS" } }
+      );
+    }
+
     if (url.pathname === "/health") {
       return Response.json(
         {
@@ -639,11 +945,12 @@ export default {
           engine: "rust-wasm",
           storage: "sqlite-durable-object-hibernation",
           anticheat: "v7.5-fly-speed-bounds-ban",
+          auth: "cloudflare-verified-session",
           freeTierOptimized: true,
           maxPlayersPerRoom: Number(env.MAX_PLAYERS_PER_ROOM || 8),
           maxSpectatorsPerRoom: 8,
           tickRateHz: Number(env.TICK_RATE_HZ || 15),
-          version: "7.5.0"
+          version: "7.5.1"
         },
         { headers }
       );
@@ -652,10 +959,14 @@ export default {
     if (url.pathname === "/ban-status") {
       const ipHash = await sha256Hex16(clientIp);
       const cid = sanitizeClientId(url.searchParams.get("cid") || "");
+      if (getCleanBanCached(ipHash, cid)) {
+        return Response.json({ ok: true, banned: false, cached: true }, { headers });
+      }
       const banStub = env.MATCH_ROOMS.getByName(GLOBAL_BANS_DO_NAME);
       const qs = new URLSearchParams({ ipHash, cid });
       const res = await banStub.fetch(`https://internal/__bans/check?${qs.toString()}`);
       const data = await res.json();
+      if (data && !data.banned) markCleanBanCached(ipHash, cid);
       return Response.json({ ok: true, ...data }, { headers });
     }
 
@@ -685,22 +996,22 @@ export default {
         return new Response("Forbidden origin", { status: 403, headers });
       }
 
-      // Check global anti-cheat ban registry before routing to any room
       const ipHash = await sha256Hex16(clientIp);
       const cid = sanitizeClientId(url.searchParams.get("cid") || "");
-      const banStub = env.MATCH_ROOMS.getByName(GLOBAL_BANS_DO_NAME);
-      const qs = new URLSearchParams({ ipHash, cid });
-      const banRes = await banStub.fetch(`https://internal/__bans/check?${qs.toString()}`);
-      const banData = await banRes.json();
-      if (banData && banData.banned) {
-        const pair = new WebSocketPair();
-        const [client, server] = Object.values(pair);
-        server.accept();
-        try {
-          server.send(encodeBanFrame(banData.reason, banData.remainingMin));
-        } catch { /* ignore */ }
-        server.close(4003, "Banned by Anti-Cheat");
-        return new Response(null, { status: 101, webSocket: client });
+      if (!getCleanBanCached(ipHash, cid)) {
+        const banStub = env.MATCH_ROOMS.getByName(GLOBAL_BANS_DO_NAME);
+        const qs = new URLSearchParams({ ipHash, cid });
+        const banRes = await banStub.fetch(`https://internal/__bans/check?${qs.toString()}`);
+        const banData = await banRes.json();
+        if (banData && banData.banned) {
+          const pair = new WebSocketPair();
+          const [client, server] = Object.values(pair);
+          server.accept();
+          try { server.send(encodeBanFrame(banData.reason, banData.remainingMin)); } catch { /* ignore */ }
+          server.close(4003, "Banned by Anti-Cheat");
+          return new Response(null, { status: 101, webSocket: client });
+        }
+        markCleanBanCached(ipHash, cid);
       }
 
       const stub = env.MATCH_ROOMS.getByName(code);
@@ -708,7 +1019,7 @@ export default {
     }
 
     return Response.json(
-      { ok: false, error: "Not found", endpoints: ["/health", "/ban-status", "/rooms/:code", "/ws/:code"] },
+      { ok: false, error: "Not found", endpoints: ["/health", "/ban-status", "/auth/session", "/rooms/:code", "/ws/:code"] },
       { status: 404, headers }
     );
   }

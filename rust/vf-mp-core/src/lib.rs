@@ -51,6 +51,11 @@ pub extern "C" fn mp_connect_slot(is_spectator: u8, now_ms: u32) -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn mp_set_slot_admin(pid: u8, is_admin: u8) {
+    unsafe { (*addr_of_mut!(ROOM)).set_slot_admin(pid, is_admin != 0); }
+}
+
+#[no_mangle]
 pub extern "C" fn mp_player_disconnect(pid: u8, now_ms: u32) -> u32 {
     unsafe {
         let out_slice = core::slice::from_raw_parts_mut(addr_of_mut!(OUT_BUF) as *mut u8, OUT_BUF_CAP);

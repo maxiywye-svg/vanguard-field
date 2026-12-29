@@ -60,7 +60,9 @@ export class MatchManager {
   }
 
   startMatch({ mode = 'ffa', difficulty = 'normal', botCount = 6, mapId = null, online = false, roomCode = '', spectate = false } = {}) {
-    this.mode = (mode === 'tdm' || mode === 'waves' || mode === 'admin') ? mode : 'ffa';
+    const canSandbox = Boolean(this.game && this.game.social && typeof this.game.social.hasSandboxAccess === 'function' && this.game.social.hasSandboxAccess());
+    const safeMode = (mode === 'admin' && !canSandbox) ? 'tdm' : mode;
+    this.mode = (safeMode === 'tdm' || safeMode === 'waves' || safeMode === 'admin') ? safeMode : 'ffa';
     this.difficulty = (difficulty === 'easy' || difficulty === 'hard' || difficulty === 'extreme') ? difficulty : 'normal';
     const isAdmin = this.mode === 'admin';
     this.isOnline = Boolean(online && !isAdmin);

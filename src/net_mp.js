@@ -263,12 +263,14 @@ export function decodeServerMessage(raw) {
         const playerId = dv.getUint8(1);
         const team = dv.getUint8(2);
         const skinId = dv.getUint8(3);
-        const isSpectator = dv.getUint8(4) !== 0;
+        const infoFlags = dv.getUint8(4);
+        const isSpectator = (infoFlags & 1) !== 0;
+        const isAdmin = (infoFlags & 2) !== 0;
         const nameLen = dv.getUint8(5);
         if (6 + nameLen > u8.byteLength)
             return null;
         const name = new TextDecoder().decode(u8.subarray(6, 6 + nameLen));
-        return { op, playerId, team, skinId, isSpectator, name };
+        return { op, playerId, team, skinId, isSpectator, isAdmin, name };
     }
     if (op === OP_ROOM_CONFIG && u8.byteLength >= 6) {
         return {
@@ -318,6 +320,7 @@ export class MultiplayerClient {
     remotePlayers = new Map();
     playerNames = new Map();
     playerSkins = new Map();
+    playerAdmins = new Map();
     ws = null;
     seq = 0;
     lastSendMs = 0;
@@ -400,7 +403,9 @@ export class MultiplayerClient {
         const spectateQs = joinOpts.spectate ? '&spectate=1' : '';
         const cleanCid = String(joinOpts.clientId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48);
         const cidQs = cleanCid ? `&cid=${encodeURIComponent(cleanCid)}` : '';
-        const url = `${this.endpoint.replace(/\/$/, '')}/ws/${safeRoom}?mode=${mode}&map=${Math.max(0, Math.min(10, mapId | 0))}${spectateQs}${cidQs}`;
+        const cleanTok = String(joinOpts.cfToken || '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 320);
+        const tokQs = cleanTok ? `&token=${encodeURIComponent(cleanTok)}` : '';
+        const url = `${this.endpoint.replace(/\/$/, '')}/ws/${safeRoom}?mode=${mode}&map=${Math.max(0, Math.min(10, mapId | 0))}${spectateQs}${cidQs}${tokQs}`;
         this.isSpectator = Boolean(joinOpts.spectate);
         if (this.onStatusCb)
             this.onStatusCb('connecting', safeRoom);
@@ -470,6 +475,7 @@ export class MultiplayerClient {
         this.remotePlayers.clear();
         this.playerNames.clear();
         this.playerSkins.clear();
+        this.playerAdmins.clear();
     }
     sendState(x, y, z, yaw, pitch, weaponId, flags, nowMs = performance.now()) {
         if (this.isSpectator || !this.ws || this.ws.readyState !== WebSocket.OPEN)
@@ -586,6 +592,7 @@ export class MultiplayerClient {
             p.yaw = p.visYaw;
             p.name = this.playerNames.get(p.id) || `OP-${p.id}`;
             p.skinId = this.playerSkins.get(p.id) || 0;
+            p.isAdmin = Boolean(this.playerAdmins.get(p.id));
             out.push(p);
         });
         return out;
@@ -609,8 +616,10 @@ export class MultiplayerClient {
             const id = msg.playerId;
             const name = String(msg.name || `OP-${id}`).slice(0, 16);
             const skinId = msg.skinId || 0;
+            const isAdmin = Boolean(msg.isAdmin);
             this.playerNames.set(id, name);
             this.playerSkins.set(id, skinId);
+            this.playerAdmins.set(id, isAdmin);
             if (id === this.playerId && typeof msg.team === 'number') {
                 this.team = msg.team;
             }
@@ -618,6 +627,7 @@ export class MultiplayerClient {
             if (cur) {
                 cur.name = name;
                 cur.skinId = skinId;
+                cur.isAdmin = isAdmin;
                 if (typeof msg.team === 'number') cur.team = msg.team;
             }
         }
@@ -634,6 +644,7 @@ export class MultiplayerClient {
                 this.remotePlayers.delete(id);
                 this.playerNames.delete(id);
                 this.playerSkins.delete(id);
+                this.playerAdmins.delete(id);
             }
             else if (kind === EV_RESPAWN) {
                 this.snapRemotePlayer(id, msg.x, msg.y, msg.z);

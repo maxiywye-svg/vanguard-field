@@ -43,6 +43,7 @@ pub struct Player {
     pub active: bool,
     pub joined: bool,
     pub is_spectator: bool,
+    pub is_admin: bool,
     pub id: u8,
     pub team: u8, // 0 = blue, 1 = red, 255 = spectator
     pub name: [u8; MAX_NAME_LEN],
@@ -91,6 +92,7 @@ impl Player {
             active: false,
             joined: false,
             is_spectator: false,
+            is_admin: false,
             id,
             team: 0,
             name: [0; MAX_NAME_LEN],
@@ -480,19 +482,26 @@ impl Room {
         }
     }
 
+    pub fn set_slot_admin(&mut self, pid: u8, is_admin: bool) {
+        let idx = pid as usize;
+        if idx < MAX_SLOTS && self.players[idx].active {
+            self.players[idx].is_admin = is_admin;
+        }
+    }
+
     fn push_player_info(&self, target_mode: u8, target_pid: u8, info_pid: usize, out: &mut OutWriter<'_>) {
         let pl = &self.players[info_pid];
         if !pl.active || !pl.joined {
             return;
         }
         let nlen = (pl.name_len as usize).min(MAX_NAME_LEN);
-        // [op:1, pid:1, team:1, skin_id:1, is_spec:1, name_len:1, name_bytes...]
+        // [op:1, pid:1, team:1, skin_id:1, flags(bit0=spec,bit1=admin):1, name_len:1, name_bytes...]
         let mut pkt = [0u8; 6 + MAX_NAME_LEN];
         pkt[0] = OP_PLAYER_INFO;
         pkt[1] = pl.id;
         pkt[2] = pl.team;
         pkt[3] = pl.skin_id;
-        pkt[4] = if pl.is_spectator { 1 } else { 0 };
+        pkt[4] = (if pl.is_spectator { 1 } else { 0 }) | (if pl.is_admin { 2 } else { 0 });
         pkt[5] = nlen as u8;
         if nlen > 0 {
             pkt[6..6 + nlen].copy_from_slice(&pl.name[..nlen]);
@@ -1211,7 +1220,8 @@ impl Room {
         for p in &self.players {
             dst[off] = if p.active { 1 } else { 0 }
                 | if p.joined { 2 } else { 0 }
-                | if p.is_spectator { 4 } else { 0 };
+                | if p.is_spectator { 4 } else { 0 }
+                | if p.is_admin { 8 } else { 0 };
             dst[off + 1] = p.team;
             write_i16(dst, off + 2, quant_pos(p.x));
             write_i16(dst, off + 4, quant_pos(p.y));
@@ -1262,6 +1272,7 @@ impl Room {
             p.active = (src[off] & 1) != 0;
             p.joined = (src[off] & 2) != 0;
             p.is_spectator = (src[off] & 4) != 0;
+            p.is_admin = (src[off] & 8) != 0;
             p.team = src[off + 1];
             p.x = dequant_pos(read_i16(src, off + 2));
             p.y = dequant_pos(read_i16(src, off + 4));

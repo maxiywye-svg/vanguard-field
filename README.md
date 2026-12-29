@@ -10,7 +10,7 @@
 Vanguard Field es un shooter táctico en primera persona (FPS) en 3D construido con Three.js, WebGL, Web Audio API, Rust/WebAssembly, Cloudflare Workers (Durable Objects) y Firebase. Está diseñado para ofrecer una experiencia fluida tanto en celulares (incluyendo gama baja) como en PC, con soporte para partidas offline contra bots tácticos y multijugador online en tiempo real.
 
 ### Características principales
-- **Modos de juego:** Combate por Equipos (TDM al mejor de 5 rondas), Todos contra Todos (FFA), Modo Administrador (pruebas y construcción) y Multijugador Online PvP.
+- **Modos de juego:** Combate por Equipos (TDM al mejor de 5 rondas), Todos contra Todos (FFA) y Multijugador Online PvP.
 - **11 mapas tácticos 3D diurnos:** Polvo, Estación Polar, Refinería, Templo, Metro, Puerto, Oasis, Búnker, Mercado, Estadio y Volcán.
 - **Arsenal y personalización:** 9 armas tácticas con miras 3D, selector de 2 armas al inicio, skins desbloqueables con monedas, granadas con mecánico de "cooking" (fragmentación, humo y Molotov) y controles táctiles/PC configurables (ADS+FIRE, eje invertido, 3 niveles de autoapuntado).
 - **Sistema social y multijugador:** Inicio de sesión, lista de amigos, solicitudes de amistad, invitaciones directas a salas, modo espectador y chat en partida.
@@ -45,6 +45,11 @@ Se incorporaron dos nuevos sistemas instanciados pooled en `VFXManager`:
 - **Baneo persistente en Cloudflare Durable Objects (`vanguard-field-mp`):** nuevo opcode `OP_BANNED (0x8D)`, cierre `4003`, registro global SQLite por hash SHA-256 de IP y `cid` de cuenta/dispositivo, y endpoint `GET /ban-status`.
 - **Endurecimiento perimetral:** validación estricta de `Origin` con parser URL anti-CSWSH (bloquea `@evil.com` y orígenes no autorizados), lista blanca de métodos HTTP (`GET/HEAD/OPTIONS`), rate-limit en borde para proteger la cuota Free Tier, aislamiento de salas internas y cabeceras `HSTS`, `CSP`, `X-Frame-Options: DENY` y `nosniff`.
 - **Cartel de baneo y bloqueo en cliente:** al detectarse una infracción aparece un modal de alerta **BANEADO DEL MODO ONLINE** con el motivo y tiempo restante, y se bloquea el acceso a partidas públicas, salas privadas y modo espectador (manteniendo disponible el modo offline contra bots).
+
+### 6. Optimización del servidor, migración a Cloudflare y verificación real de correo (`v7.5.1`)
+- **Viabilidad y optimización Free Tier en Cloudflare:** escritura SQLite agrupada con enfriamiento (`throttling` de 8 s en combate en lugar de escribir en cada impacto), caché negativo en borde de 30 s para consultas de estado limpias (`~80%` menos sub-requests al Durable Object global) y caché en memoria de claves públicas JWKS por 1 hora.
+- **Inicio de migración Firebase → Cloudflare:** nuevo endpoint `POST /auth/session` en Cloudflare Workers que verifica criptográficamente el token RS256 de Firebase, guarda y sincroniza los perfiles verificados en SQLite dentro de Cloudflare Durable Objects y emite sesiones firmadas con HMAC-SHA256.
+- **Protección antifraude con verificación real de correo:** las cuentas nuevas reciben un enlace de verificación real al correo ingresado y no pueden iniciar sesión ni usar funciones online hasta confirmar que realmente son dueñas de la casilla (eliminando cuentas con correos inventados o ajenos).
 
 ---
 

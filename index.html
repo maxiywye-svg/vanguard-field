@@ -354,6 +354,15 @@
         </div>
       </div>
 
+      <div id="social-verify-box" class="social-verify-box" hidden role="status">
+        <div class="social-verify-title">VERIFICACIÓN DE CORREO PENDIENTE</div>
+        <div id="social-verify-text" class="social-verify-text">Abre el enlace enviado a tu correo real para activar tu cuenta.</div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button id="btn-social-check-verify" type="button" class="btn btn-sm btn-primary">YA VERIFIQUÉ</button>
+          <button id="btn-social-resend-verify" type="button" class="btn btn-sm btn-ghost">REENVIAR ENLACE</button>
+        </div>
+      </div>
+
       <div class="social-sec-lbl" style="margin-top:12px;">CUENTAS GUARDADAS</div>
       <div id="social-saved-accounts" class="social-list"></div>
     </div>
@@ -423,12 +432,12 @@
           <button type="button" class="pill-btn is-active" data-mode="ffa">FFA</button>
           <button type="button" class="pill-btn" data-mode="tdm">EQUIPOS (5 RONDAS)</button>
           <button type="button" class="pill-btn" data-mode="waves">OLEADAS</button>
-          <button type="button" class="pill-btn pill-admin" data-mode="admin">ADMIN (SOLO)</button>
+          <button id="btn-mode-admin" type="button" class="pill-btn pill-admin" data-mode="admin" hidden>MODO PRUEBAS</button>
         </div>
       </div>
 
       <div id="cfg-admin-hint" class="info-box" hidden style="font-size:0.78rem;">
-        Modo libre en solitario con <strong>Panel de Administrador</strong> para probar armas, miras, skins, granadas, cajas y bots diana.
+        Modo libre de pruebas en solitario para probar armas, miras, skins, granadas, cajas y bots diana.
       </div>
 
       <div id="cfg-diff-field" class="field">

@@ -29,7 +29,8 @@
   "vars": {
     "MAX_PLAYERS_PER_ROOM": "8",
     "TICK_RATE_HZ": "15",
-    "ALLOWED_ORIGINS": "https://juego-de-guerra.vercel.app"
+    "ALLOWED_ORIGINS": "https://juego-de-guerra.vercel.app",
+    "FIREBASE_PROJECT_ID": "vanguardia-c0230"
   },
   "observability": {
     "enabled": true,

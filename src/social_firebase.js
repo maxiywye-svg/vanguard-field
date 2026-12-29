@@ -52,6 +52,9 @@ export class SocialService {
     this.outgoingRequests = [];
     this.roomInvites = [];
     this.activeRoom = null;
+    this.pendingVerificationEmail = '';
+    this._cfBase = '';
+    this._cfSession = null; // { uid, sandbox, crown, cfToken }
     this._localState = this._loadLocalState();
     this._hydrateFromLocal();
 
@@ -60,6 +63,103 @@ export class SocialService {
         this.setPresence('offline', null);
       }
     });
+  }
+
+  hasSandboxAccess() {
+    return Boolean(
+      this.cloudEnabled
+      && this.user
+      && !this.user.isLocal
+      && this._cfSession
+      && this._cfSession.sandbox === true
+      && this._cfSession.uid === this.user.uid
+    );
+  }
+
+  hasCrownBadge() {
+    return Boolean(
+      this.cloudEnabled
+      && this.user
+      && !this.user.isLocal
+      && this._cfSession
+      && this._cfSession.crown === true
+      && this._cfSession.uid === this.user.uid
+    );
+  }
+
+  getCfSessionToken() {
+    if (!this.cloudEnabled || !this.user || this.user.isLocal || !this._cfSession) return '';
+    if (this._cfSession.uid !== this.user.uid) return '';
+    return this._cfSession.cfToken || '';
+  }
+
+  async _getCfBase() {
+    if (this._cfBase) return this._cfBase;
+    try {
+      const res = await fetch('/api/mp-config', { cache: 'no-store' });
+      if (!res.ok) return '';
+      const data = await res.json();
+      if (data && data.configured && data.endpoint) {
+        this._cfBase = String(data.endpoint)
+          .replace(/^wss:\/\//i, 'https://')
+          .replace(/^ws:\/\//i, 'https://')
+          .replace(/\/$/, '');
+      }
+    } catch { /* ignore */ }
+    return this._cfBase;
+  }
+
+  async _verifyWithCloudflare(fbUser) {
+    if (!fbUser || !fbUser.emailVerified) {
+      this._cfSession = null;
+      return null;
+    }
+    const base = await this._getCfBase();
+    if (!base) {
+      this._cfSession = null;
+      return null;
+    }
+    try {
+      const idToken = await fbUser.getIdToken(true);
+      const res = await fetch(`${base}/auth/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          idToken,
+          username: (this.user && this.user.username) || fbUser.displayName || '',
+          friendCode: (this.user && this.user.friendCode) || ''
+        })
+      });
+      if (!res.ok) {
+        this._cfSession = null;
+        return null;
+      }
+      const data = await res.json();
+      if (!data || !data.ok) {
+        this._cfSession = null;
+        return null;
+      }
+      this._cfSession = {
+        uid: data.uid || fbUser.uid,
+        sandbox: Boolean(data.sandbox),
+        crown: Boolean(data.crown),
+        cfToken: typeof data.cfToken === 'string' ? data.cfToken : ''
+      };
+      // Sync migrated profile from Cloudflare if Firestore was unavailable
+      if (data.profile && this.user && this.user.uid === fbUser.uid) {
+        if (data.profile.username && this.user.firestorePending) {
+          this.user.username = data.profile.username;
+        }
+        if (data.profile.friendCode && this.user.firestorePending) {
+          this.user.friendCode = data.profile.friendCode;
+        }
+      }
+      this._emit();
+      return this._cfSession;
+    } catch {
+      this._cfSession = null;
+      return null;
+    }
   }
 
   _loadSavedAccounts() {
@@ -172,7 +272,9 @@ export class SocialService {
       incomingRequests: this.incomingRequests.slice(),
       outgoingRequests: this.outgoingRequests.slice(),
       roomInvites: this.roomInvites.slice(),
-      activeRoom: this.activeRoom
+      activeRoom: this.activeRoom,
+      pendingVerificationEmail: this.pendingVerificationEmail || '',
+      hasSandbox: this.hasSandboxAccess()
     };
   }
 
@@ -211,8 +313,10 @@ export class SocialService {
 
       authMod.onAuthStateChanged(this._auth, async (fbUser) => {
         this._clearCloudListeners();
+        this._cfSession = null;
         if (!fbUser) {
           this.user = null;
+          this.pendingVerificationEmail = '';
           this.friends = [];
           this.incomingRequests = [];
           this.outgoingRequests = [];
@@ -220,9 +324,23 @@ export class SocialService {
           this._emit();
           return;
         }
+        try { await fbUser.reload(); } catch { /* ignore transient offline */ }
+        // Anti-fraud gate: reject any account whose real email has not been verified
+        if (!fbUser.emailVerified) {
+          this.user = null;
+          this.pendingVerificationEmail = fbUser.email || '';
+          this.friends = [];
+          this.incomingRequests = [];
+          this.outgoingRequests = [];
+          this.roomInvites = [];
+          this._emit();
+          return;
+        }
+        this.pendingVerificationEmail = '';
         const preferred = this._pendingRegName || '';
         this._pendingRegName = '';
         await this._ensureCloudProfile(fbUser, preferred);
+        await this._verifyWithCloudflare(fbUser);
         if (!this._firestoreDown) {
           this._attachCloudListeners(fbUser.uid);
         }
@@ -467,31 +585,27 @@ export class SocialService {
     if (!cleanEmail || !cleanPass) {
       return { ok: false, message: 'Completa correo y contraseña.' };
     }
+    // Block fake local email logins when cloud verification is unavailable
     if (!this.cloudEnabled) {
-      const existing = this.savedAccounts.find((a) => a.email && a.email.toLowerCase() === cleanEmail.toLowerCase());
-      const username = existing ? existing.username : (cleanUsername(cleanEmail.split('@')[0]) || 'Operador');
-      const uid = existing ? existing.uid : `local_${Math.random().toString(36).slice(2, 10)}`;
-      const friendCode = existing ? existing.friendCode : makeCode('VF-', 6);
-      this._localState.user = {
-        uid,
-        username,
-        friendCode,
-        email: cleanEmail,
-        status: 'online',
-        currentMatch: null,
-        isLocal: true
-      };
-      this._saveLocalState();
-      this._hydrateFromLocal();
-      this._emit();
-      return { ok: true, message: 'Sesión iniciada en modo local.' };
+      return { ok: false, message: 'El inicio de sesión requiere conexión al servidor de verificación de correo.' };
     }
     try {
       const cred = await this._fb.authMod.signInWithEmailAndPassword(this._auth, cleanEmail, cleanPass);
-      await this._ensureCloudProfile(cred.user);
-      if (this._firestoreDown) {
-        return { ok: true, message: 'Sesión iniciada. Falta crear la base Firestore en Firebase.' };
+      try { await cred.user.reload(); } catch { /* ignore */ }
+      if (!cred.user.emailVerified) {
+        this.user = null;
+        this._cfSession = null;
+        this.pendingVerificationEmail = cred.user.email || cleanEmail;
+        this._emit();
+        return {
+          ok: false,
+          needsVerification: true,
+          message: 'Debes verificar tu correo real desde el enlace enviado a tu bandeja de entrada antes de iniciar sesión.'
+        };
       }
+      this.pendingVerificationEmail = '';
+      await this._ensureCloudProfile(cred.user);
+      await this._verifyWithCloudflare(cred.user);
       return { ok: true, message: 'Sesión iniciada.' };
     } catch (err) {
       return { ok: false, message: this._mapAuthError(err, false) };
@@ -505,38 +619,74 @@ export class SocialService {
     if (!USERNAME_RE.test(username)) {
       return { ok: false, message: 'El usuario debe tener 3 a 16 letras, números, _ o -.' };
     }
-    if (!cleanEmail || cleanPass.length < 6) {
-      return { ok: false, message: 'Usa un correo válido y contraseña de al menos 6 caracteres.' };
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      return { ok: false, message: 'Ingresa un correo electrónico real y válido.' };
+    }
+    if (cleanPass.length < 6) {
+      return { ok: false, message: 'La contraseña debe tener al menos 6 caracteres.' };
     }
     if (!this.cloudEnabled) {
-      const uid = `local_${Math.random().toString(36).slice(2, 10)}`;
-      const friendCode = makeCode('VF-', 6);
-      this._localState.user = {
-        uid,
-        username,
-        friendCode,
-        email: cleanEmail,
-        status: 'online',
-        currentMatch: null,
-        isLocal: true
-      };
-      this._saveLocalState();
-      this._hydrateFromLocal();
-      this._emit();
-      return { ok: true, message: 'Cuenta local creada.' };
+      return { ok: false, message: 'El registro requiere conexión al servidor de verificación de correo.' };
     }
     try {
       this._pendingRegName = username;
       const cred = await this._fb.authMod.createUserWithEmailAndPassword(this._auth, cleanEmail, cleanPass);
-      await this._ensureCloudProfile(cred.user, username);
-      this._pendingRegName = '';
-      if (this._firestoreDown) {
-        return { ok: true, message: 'Cuenta creada en Auth. Falta crear la base Firestore para amigos.' };
+      if (this._fb.authMod.updateProfile) {
+        await this._fb.authMod.updateProfile(cred.user, { displayName: username }).catch(() => {});
       }
-      return { ok: true, message: 'Cuenta creada correctamente.' };
+      if (this._fb.authMod.sendEmailVerification) {
+        await this._fb.authMod.sendEmailVerification(cred.user);
+      }
+      this.user = null;
+      this._cfSession = null;
+      this.pendingVerificationEmail = cleanEmail;
+      this._emit();
+      return {
+        ok: true,
+        needsVerification: true,
+        message: 'Te enviamos un correo de verificación. Abre el enlace en tu bandeja de entrada y luego presiona "YA VERIFIQUÉ".'
+      };
     } catch (err) {
       this._pendingRegName = '';
       return { ok: false, message: this._mapAuthError(err, true) };
+    }
+  }
+
+  async resendVerificationEmail() {
+    if (!this.cloudEnabled || !this._auth || !this._auth.currentUser) {
+      return { ok: false, message: 'Inicia sesión primero con tu correo y contraseña para reenviar el enlace.' };
+    }
+    try {
+      if (this._fb.authMod.sendEmailVerification) {
+        await this._fb.authMod.sendEmailVerification(this._auth.currentUser);
+      }
+      return { ok: true, message: 'Enlace de verificación reenviado. Revisa tu bandeja de entrada y spam.' };
+    } catch (err) {
+      return { ok: false, message: this._mapAuthError(err, false) };
+    }
+  }
+
+  async checkEmailVerified() {
+    if (!this.cloudEnabled || !this._auth || !this._auth.currentUser) {
+      return { ok: false, message: 'Inicia sesión con tu correo y contraseña.' };
+    }
+    try {
+      const fbUser = this._auth.currentUser;
+      await fbUser.reload();
+      if (!fbUser.emailVerified) {
+        return { ok: false, message: 'Tu correo aún no aparece verificado. Abre el enlace enviado a tu correo.' };
+      }
+      this.pendingVerificationEmail = '';
+      const preferred = this._pendingRegName || fbUser.displayName || '';
+      this._pendingRegName = '';
+      await this._ensureCloudProfile(fbUser, preferred);
+      await this._verifyWithCloudflare(fbUser);
+      if (!this._firestoreDown) {
+        this._attachCloudListeners(fbUser.uid);
+      }
+      return { ok: true, message: '¡Correo verificado! Sesión activada.' };
+    } catch {
+      return { ok: false, message: 'No se pudo comprobar la verificación. Intenta de nuevo.' };
     }
   }
 
@@ -622,6 +772,8 @@ export class SocialService {
   }
 
   async signOut() {
+    this._cfSession = null;
+    this.pendingVerificationEmail = '';
     if (this.cloudEnabled && this._auth) {
       await this.setPresence('offline', null);
       await this._fb.authMod.signOut(this._auth).catch(() => {});

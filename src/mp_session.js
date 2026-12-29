@@ -54,32 +54,56 @@ const ERR_MESSAGES = {
   6: 'Cuenta bloqueada en modo online por Anti-Cheat.'
 };
 
-function _makeNameSprite(name, isAlly) {
+function _makeNameSprite(name, isAlly, isAdmin = false) {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 48;
+  canvas.width = 288;
+  canvas.height = 52;
   const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, 256, 48);
+  ctx.clearRect(0, 0, 288, 52);
   const label = String(name || 'Operador').slice(0, 16);
   ctx.font = 'bold 22px system-ui, sans-serif';
-  ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const textW = Math.min(238, Math.max(72, ctx.measureText(label).width + 24));
-  const x0 = (256 - textW) * 0.5;
-  ctx.fillStyle = 'rgba(14, 18, 14, 0.78)';
-  ctx.fillRect(x0, 8, textW, 32);
-  ctx.fillStyle = isAlly ? '#38bdf8' : '#ef4444';
-  ctx.fillRect(x0, 37, textW, 3);
-  ctx.fillStyle = '#f4efe0';
-  ctx.fillText(label, 128, 23);
+  const crownW = isAdmin ? 26 : 0;
+  const measured = ctx.measureText(label).width;
+  const textW = Math.min(272, Math.max(78, measured + crownW + 26));
+  const x0 = (288 - textW) * 0.5;
+  ctx.fillStyle = 'rgba(14, 18, 14, 0.82)';
+  ctx.fillRect(x0, 8, textW, 34);
+  ctx.fillStyle = isAdmin ? '#facc15' : (isAlly ? '#38bdf8' : '#ef4444');
+  ctx.fillRect(x0, 39, textW, 3);
+  if (isAdmin) {
+    // Draw golden crown icon to the left of the username
+    const cx = x0 + 10;
+    const cy = 24;
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + 7);
+    ctx.lineTo(cx + 1, cy - 5);
+    ctx.lineTo(cx + 6, cy + 1);
+    ctx.lineTo(cx + 10, cy - 7);
+    ctx.lineTo(cx + 14, cy + 1);
+    ctx.lineTo(cx + 19, cy - 5);
+    ctx.lineTo(cx + 20, cy + 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(cx + 1, cy + 5, 18, 2.5);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#fef9c3';
+    ctx.fillText(label, cx + 25, 25);
+  } else {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f4efe0';
+    ctx.fillText(label, 144, 25);
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(1.55, 0.29, 1);
-  sprite.position.set(0, 2.34, 0);
+  sprite.scale.set(1.72, 0.31, 1);
+  sprite.position.set(0, 2.36, 0);
   sprite.renderOrder = 10;
   return { sprite, tex, mat };
 }
@@ -266,6 +290,13 @@ export class OnlineSessionManager {
     if (!mp || !mp.connected) return [];
     const list = [];
     const seen = new Set();
+    const isAdminFor = (id, isSelf) => {
+      if (mp.playerAdmins && mp.playerAdmins.has(id)) return Boolean(mp.playerAdmins.get(id));
+      if (isSelf && this.game && this.game.social && typeof this.game.social.hasCrownBadge === 'function') {
+        return this.game.social.hasCrownBadge();
+      }
+      return false;
+    };
     if (!this.isSpectator && mp.playerId >= 0) {
       seen.add(mp.playerId);
       const myName = mp.playerNames.get(mp.playerId) || (this.game.social && this.game.social.user && this.game.social.user.username) || 'Operador';
@@ -274,7 +305,8 @@ export class OnlineSessionManager {
         name: myName,
         team: mp.team,
         isSelf: true,
-        isHost: mp.playerId === this.hostPid
+        isHost: mp.playerId === this.hostPid,
+        isAdmin: isAdminFor(mp.playerId, true)
       });
     }
     mp.remotePlayers.forEach((p, id) => {
@@ -285,7 +317,8 @@ export class OnlineSessionManager {
         name: mp.playerNames.get(id) || p.name || `OP-${id}`,
         team: p.team,
         isSelf: false,
-        isHost: id === this.hostPid
+        isHost: id === this.hostPid,
+        isAdmin: isAdminFor(id, false)
       });
     });
     mp.playerNames.forEach((name, id) => {
@@ -297,7 +330,8 @@ export class OnlineSessionManager {
         name: name || `OP-${id}`,
         team: av ? av.team : 0,
         isSelf: id === mp.playerId,
-        isHost: id === this.hostPid
+        isHost: id === this.hostPid,
+        isAdmin: isAdminFor(id, id === mp.playerId)
       });
     });
     list.sort((a, b) => (a.isHost ? -1 : b.isHost ? 1 : a.pid - b.pid));
@@ -482,13 +516,17 @@ export class OnlineSessionManager {
       : 0;
     const name = (this.game.social && this.game.social.user && this.game.social.user.username) || 'Operador';
 
+    const cfToken = (this.game.social && typeof this.game.social.getCfSessionToken === 'function')
+      ? this.game.social.getCfSessionToken()
+      : '';
     const ok = mp.connect(cleanRoom, safeMode, poolIdx, {
       primary,
       secondary,
       skinId: skinIdx,
       name,
       spectate: this.isSpectator,
-      clientId: this.getClientId()
+      clientId: this.getClientId(),
+      cfToken
     });
     if (!ok) return { ok: false, message: 'No se pudo iniciar la conexión.' };
 
@@ -550,22 +588,24 @@ export class OnlineSessionManager {
     return team === this.myTeam;
   }
 
-  _ensureRemoteAvatar(id, team, weaponId = 0, name = '') {
+  _ensureRemoteAvatar(id, team, weaponId = 0, name = '', isAdmin = false) {
     const botClass = _classFromWeaponId(weaponId);
     const isAlly = this._isAvatarAlly(team);
     const safeName = String(name || `OP-${id}`).slice(0, 16);
+    const adminFlag = Boolean(isAdmin);
     const existing = this._avatars.get(id);
 
     if (existing && existing.team === team && existing.botClass === botClass) {
       existing.weaponId = Number(weaponId) || 0;
-      if (existing.name !== safeName) {
+      if (existing.name !== safeName || Boolean(existing.isAdmin) !== adminFlag) {
         existing.name = safeName;
+        existing.isAdmin = adminFlag;
         if (existing.nameTag) {
           existing.group.remove(existing.nameTag.sprite);
           existing.nameTag.tex.dispose();
           existing.nameTag.mat.dispose();
         }
-        const nt = _makeNameSprite(safeName, isAlly);
+        const nt = _makeNameSprite(safeName, isAlly, adminFlag);
         existing.group.add(nt.sprite);
         existing.nameTag = nt;
       }
@@ -584,7 +624,7 @@ export class OnlineSessionManager {
       hitMeshes[i].userData.isRemotePlayer = true;
       hitMeshes[i].userData.remotePlayerId = id;
     }
-    const nameTag = _makeNameSprite(safeName, isAlly);
+    const nameTag = _makeNameSprite(safeName, isAlly, adminFlag);
     group.add(nameTag.sprite);
     this.game.scene.add(group);
 
@@ -594,6 +634,7 @@ export class OnlineSessionManager {
       botClass,
       weaponId: Number(weaponId) || 0,
       name: safeName,
+      isAdmin: adminFlag,
       visual,
       group,
       nameTag,
@@ -720,7 +761,7 @@ export class OnlineSessionManager {
     for (let i = 0; i < remoteList.length; i++) {
       const rp = remoteList[i];
       seen.add(rp.id);
-      const av = this._ensureRemoteAvatar(rp.id, rp.team, rp.weaponId, rp.name);
+      const av = this._ensureRemoteAvatar(rp.id, rp.team, rp.weaponId, rp.name, Boolean(rp.isAdmin));
       av.hp = rp.hp;
       av.alive = (rp.flags & FLAG_ALIVE) !== 0 && rp.hp > 0;
       av.group.visible = av.alive;
@@ -884,7 +925,7 @@ export class OnlineSessionManager {
       }
       if (mp && msg.playerId !== mp.playerId && !msg.isSpectator) {
         const av = this._avatars.get(msg.playerId);
-        if (av) this._ensureRemoteAvatar(msg.playerId, msg.team, av.weaponId || 0, msg.name);
+        if (av) this._ensureRemoteAvatar(msg.playerId, msg.team, av.weaponId || 0, msg.name, Boolean(msg.isAdmin));
       }
       this._emitRoster();
       return;

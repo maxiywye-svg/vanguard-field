@@ -851,8 +851,23 @@ export class SettingsAndMenuUI {
     });
   }
 
+  _syncSandboxVisibility() {
+    const social = this.game && this.game.social;
+    const allowed = Boolean(social && typeof social.hasSandboxAccess === 'function' && social.hasSandboxAccess());
+    const adminBtn = vfEl('btn-mode-admin');
+    if (adminBtn) adminBtn.hidden = !allowed;
+    if (!allowed && this.matchConfig && this.matchConfig.mode === 'admin') {
+      this.matchConfig.mode = 'ffa';
+      document.querySelectorAll('#match-config-screen [data-mode]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.mode === 'ffa');
+      });
+    }
+    return allowed;
+  }
+
   _syncMatchConfigUI() {
-    const isAdmin = this.matchConfig.mode === 'admin';
+    const allowed = this._syncSandboxVisibility();
+    const isAdmin = allowed && this.matchConfig.mode === 'admin';
     const hint = vfEl('cfg-admin-hint');
     const diff = vfEl('cfg-diff-field');
     const bots = vfEl('cfg-bots-field');
@@ -860,7 +875,7 @@ export class SettingsAndMenuUI {
     if (hint) hint.hidden = !isAdmin;
     if (diff) diff.hidden = isAdmin;
     if (bots) bots.hidden = isAdmin;
-    if (start) start.textContent = isAdmin ? 'ENTRAR AL MODO ADMIN' : 'ELEGIR 2 ARMAS Y DESPLEGAR';
+    if (start) start.textContent = isAdmin ? 'ENTRAR AL MODO PRUEBAS' : 'ELEGIR 2 ARMAS Y DESPLEGAR';
   }
 
   _bindMatchConfig() {
@@ -868,6 +883,7 @@ export class SettingsAndMenuUI {
     if (back) back.addEventListener('click', () => this.showScreen('menu-screen'));
     document.querySelectorAll('#match-config-screen [data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (btn.dataset.mode === 'admin' && !this._syncSandboxVisibility()) return;
         this.matchConfig.mode = btn.dataset.mode;
         document.querySelectorAll('#match-config-screen [data-mode]').forEach((b) => b.classList.toggle('is-active', b === btn));
         this._syncMatchConfigUI();
@@ -1695,7 +1711,20 @@ export class SettingsAndMenuUI {
     on('btn-social-logout', async () => {
       if (!social) return;
       await social.signOut();
+      this._syncSandboxVisibility();
       this._showSocialFeedback('Sesión cerrada.', false);
+    });
+
+    on('btn-social-check-verify', async () => {
+      if (!social || typeof social.checkEmailVerified !== 'function') return;
+      const res = await social.checkEmailVerified();
+      this._showSocialFeedback(res.message || (res.ok ? 'Correo verificado.' : 'Aún sin verificar.'), !res.ok);
+    });
+
+    on('btn-social-resend-verify', async () => {
+      if (!social || typeof social.resendVerificationEmail !== 'function') return;
+      const res = await social.resendVerificationEmail();
+      this._showSocialFeedback(res.message || (res.ok ? 'Enlace reenviado.' : 'No se pudo reenviar.'), !res.ok);
     });
 
     on('btn-social-match-close', () => {
@@ -1797,8 +1826,19 @@ export class SettingsAndMenuUI {
     if (pillEl) {
       const isCloudOnline = Boolean(snap.cloudEnabled && u);
       pillEl.classList.toggle('is-local', !isCloudOnline);
-      pillEl.textContent = isCloudOnline ? 'En línea' : (snap.cloudEnabled ? 'Desconectado' : 'Cuenta local');
+      pillEl.textContent = isCloudOnline ? 'En línea' : (snap.pendingVerificationEmail ? 'Verifica correo' : (snap.cloudEnabled ? 'Desconectado' : 'Cuenta local'));
     }
+
+    const vBox = vfEl('social-verify-box');
+    const vText = vfEl('social-verify-text');
+    if (vBox) {
+      const pend = String(snap.pendingVerificationEmail || '');
+      vBox.hidden = !pend;
+      if (pend && vText) {
+        vText.textContent = `Enviamos un enlace de verificación a ${pend}. Ábrelo para activar tu cuenta.`;
+      }
+    }
+    this._syncSandboxVisibility();
 
     const notifCount = social && typeof social.getNotificationCount === 'function'
       ? social.getNotificationCount()
@@ -2124,19 +2164,37 @@ export class SettingsAndMenuUI {
     return true;
   }
 
+  _createCrownSvg() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('vf-crown-svg');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('fill', 'currentColor');
+    p.setAttribute('d', 'M3 18h18l-1.6-10.2-4.6 4.1L12 5.5 9.2 11.9 4.6 7.8 3 18zm1 2h16v2H4v-2z');
+    svg.appendChild(p);
+    return svg;
+  }
+
   appendChatMessage(msg) {
     const list = vfEl('mp-chat-messages');
     if (!list || !msg) return;
     const text = String(msg.text || '').trim().slice(0, 96);
     if (!text) return;
     const senderName = String(msg.senderName || 'Operador').slice(0, 20);
+    const mp = this.game && this.game.mpClient;
+    const isAdminSender = Boolean(
+      typeof msg.senderId === 'number' && mp && mp.playerAdmins && mp.playerAdmins.get(msg.senderId)
+    );
 
     const row = document.createElement('div');
     row.className = 'mp-chat-msg';
 
     const senderEl = document.createElement('span');
     senderEl.className = 'mp-chat-sender' + (msg.team === 1 ? ' team-red' : (msg.team === 2 ? ' team-blue' : ''));
-    senderEl.textContent = `${senderName}:`;
+    if (isAdminSender) senderEl.appendChild(this._createCrownSvg());
+    senderEl.appendChild(document.createTextNode(`${senderName}:`));
 
     const bodyEl = document.createElement('span');
     bodyEl.textContent = ` ${text}`;
@@ -2509,7 +2567,8 @@ export class SettingsAndMenuUI {
           dot.className = 'roster-team-dot' + (p.team === 1 ? ' team-red' : '');
           const nameEl = document.createElement('span');
           nameEl.className = 'roster-name';
-          nameEl.textContent = p.name + (p.isSelf ? ' (Tú)' : '');
+          if (p.isAdmin) nameEl.appendChild(this._createCrownSvg());
+          nameEl.appendChild(document.createTextNode(p.name + (p.isSelf ? ' (Tú)' : '')));
           left.append(dot, nameEl);
           if (p.isHost) {
             const b = document.createElement('span');
@@ -2602,7 +2661,8 @@ export class SettingsAndMenuUI {
       dot.className = 'roster-team-dot' + (p.team === 1 ? ' team-red' : '');
       const nameEl = document.createElement('span');
       nameEl.className = 'roster-name';
-      nameEl.textContent = p.name + (p.isSelf ? ' (Tú)' : '');
+      if (p.isAdmin) nameEl.appendChild(this._createCrownSvg());
+      nameEl.appendChild(document.createTextNode(p.name + (p.isSelf ? ' (Tú)' : '')));
       left.append(dot, nameEl);
       if (p.isHost) {
         const b = document.createElement('span');
