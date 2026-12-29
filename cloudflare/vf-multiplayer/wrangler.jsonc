@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "vanguard-field-mp",
   "main": "src/worker.mjs",
-  "compatibility_date": "2026-12-25",
+  "compatibility_date": "2026-12-29",
   "durable_objects": {
     "bindings": [
       {
@@ -32,6 +32,15 @@
     "ALLOWED_ORIGINS": "https://juego-de-guerra.vercel.app"
   },
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "head_sampling_rate": 0.2,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 0.2
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
   }
 }

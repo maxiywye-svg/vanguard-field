@@ -24,6 +24,14 @@ pub const OP_CHAT_MSG: u8 = 0x89;
 pub const OP_PLAYER_INFO: u8 = 0x8A;
 pub const OP_ROOM_CONFIG: u8 = 0x8B;
 pub const OP_KICKED: u8 = 0x8C;
+pub const OP_BANNED: u8 = 0x8D;
+
+// Anti-cheat ban reason codes for OP_BANNED [op:1, reason:1, duration_min:u16]
+pub const BAN_REASON_FLY: u8 = 1;
+pub const BAN_REASON_SPEED: u8 = 2;
+pub const BAN_REASON_BOUNDS: u8 = 3;
+pub const BAN_REASON_COMBAT: u8 = 4;
+pub const BAN_REASON_FLOOD: u8 = 5;
 
 // Host action subtypes for OP_HOST_ACTION [op:1, act:1, target_pid:1, val:2]
 pub const HOST_ACT_START: u8 = 1;
@@ -47,6 +55,7 @@ pub const ERR_BAD_PACKET: u8 = 2;
 pub const ERR_ROOM_FULL: u8 = 3;
 pub const ERR_INVALID_ACTION: u8 = 4;
 pub const ERR_ROOM_EMPTY: u8 = 5;
+pub const ERR_BANNED: u8 = 6;
 
 // Player flag bits (u8)
 pub const FLAG_ALIVE: u8 = 1 << 0;

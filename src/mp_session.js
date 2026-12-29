@@ -11,6 +11,8 @@ import {
   OP_PLAYER_INFO,
   OP_ROOM_CONFIG,
   OP_KICKED,
+  OP_BANNED,
+  BAN_REASONS,
   HOST_ACT_START,
   HOST_ACT_SET_TEAM,
   HOST_ACT_BAN_WEAPON,
@@ -40,13 +42,16 @@ import { WEAPON_SPECS } from './weapons.js';
 import { vfEl } from './utils.js';
 
 const LS_MP_ENDPOINT_KEY = 'vf_mp_endpoint_v1';
+const LS_MP_CID_KEY = 'vf_mp_cid_v1';
+const LS_MP_BAN_KEY = 'vf_mp_ban_v1';
 
 const ERR_MESSAGES = {
   1: 'Demasiados mensajes seguidos. Espera un momento.',
   2: 'Paquete inválido.',
   3: 'Sala llena (máx. 8 jugadores).',
   4: 'Acción no permitida en esta fase.',
-  5: 'Sala vacía.'
+  5: 'Sala vacía.',
+  6: 'Cuenta bloqueada en modo online por Anti-Cheat.'
 };
 
 function _makeNameSprite(name, isAlly) {
@@ -88,7 +93,7 @@ function _classFromWeaponId(weaponId) {
 /**
  * OnlineSessionManager — Gestiona la conexión WebSocket con el servidor Rust WASM,
  * los avatares 3D tácticos con animaciones reales, modo espectador, impactos PvP,
- * reaparición autoritativa y sincronización de mapa/modo.
+ * anti-cheat / bloqueo online, reaparición autoritativa y sincronización de mapa/modo.
  */
 export class OnlineSessionManager {
   constructor(game) {
@@ -108,6 +113,8 @@ export class OnlineSessionManager {
     this._configLoaded = false;
     this._serverConfigured = false;
     this._respawnTimer = null;
+    this._banInfo = this._loadLocalBan();
+    this._flyWatchTimer = 0;
     this._avatars = new Map(); // id -> { id, team, botClass, name, visual, group, nameTag, hitMeshes, alive, hp, pos, yaw, animT, hitFlashTimer, fireSoundCooldown }
     this._statusListeners = new Set();
     this._rosterListeners = new Set();
@@ -119,11 +126,112 @@ export class OnlineSessionManager {
         if (st === 'connected' && this.game.hud && this.game.hud.showToast) {
           const role = this.isSpectator ? 'Espectando' : 'Online conectado';
           this.game.hud.showToast(`${role} · Sala ${this.roomCode || 'PUBLIC-1'}`, false, 2.2);
+        } else if (st === 'disconnected' && /4003|banned/i.test(String(detail || ''))) {
+          if (!this.isBanned()) {
+            this._applyBan({ reason: 1, durationMin: 1440 }, true);
+          }
         } else if (st === 'error' && this.game.hud && this.game.hud.showToast) {
           this.game.hud.showToast('No se pudo conectar al servidor online.', true, 3.0);
         }
       });
     }
+  }
+
+  getClientId() {
+    const uid = this.game && this.game.social && this.game.social.user && this.game.social.user.uid;
+    if (uid && /^[A-Za-z0-9_-]{6,48}$/.test(uid)) {
+      return `u_${uid.slice(0, 44)}`;
+    }
+    try {
+      let saved = localStorage.getItem(LS_MP_CID_KEY) || '';
+      if (!/^[A-Za-z0-9_-]{8,48}$/.test(saved)) {
+        const rand = (typeof crypto !== 'undefined' && crypto.randomUUID)
+          ? crypto.randomUUID().replace(/-/g, '')
+          : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+        saved = `d_${rand.slice(0, 32)}`;
+        localStorage.setItem(LS_MP_CID_KEY, saved);
+      }
+      return saved;
+    } catch {
+      return '';
+    }
+  }
+
+  _loadLocalBan() {
+    try {
+      const raw = localStorage.getItem(LS_MP_BAN_KEY);
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      if (!obj || !obj.expiresAt || Number(obj.expiresAt) <= Date.now()) {
+        localStorage.removeItem(LS_MP_BAN_KEY);
+        return null;
+      }
+      return obj;
+    } catch {
+      return null;
+    }
+  }
+
+  _saveLocalBan(info) {
+    try {
+      if (!info) localStorage.removeItem(LS_MP_BAN_KEY);
+      else localStorage.setItem(LS_MP_BAN_KEY, JSON.stringify(info));
+    } catch { /* ignore */ }
+  }
+
+  isBanned() {
+    if (!this._banInfo) return false;
+    if (Number(this._banInfo.expiresAt) <= Date.now()) {
+      this._banInfo = null;
+      this._saveLocalBan(null);
+      return false;
+    }
+    return true;
+  }
+
+  getBanInfo() {
+    if (!this.isBanned()) return null;
+    const remMin = Math.max(1, Math.ceil((Number(this._banInfo.expiresAt) - Date.now()) / 60000));
+    return { ...this._banInfo, remainingMin: remMin };
+  }
+
+  _applyBan({ reason = 1, durationMin = 1440, expiresAt = 0 } = {}, showModal = true) {
+    const code = Number(reason) || 1;
+    const dur = Math.max(1, Number(durationMin) || 1440);
+    const exp = expiresAt > Date.now() ? expiresAt : (Date.now() + dur * 60000);
+    const reasonText = BAN_REASONS[code] || 'Actividad sospechosa / trampas detectadas por Anti-Cheat';
+    this._banInfo = {
+      banned: true,
+      reasonCode: code,
+      reasonText,
+      durationMin: dur,
+      expiresAt: exp
+    };
+    this._saveLocalBan(this._banInfo);
+    this.disconnect();
+    if (this.game && this.game.ui) {
+      if (typeof this.game.ui._syncMpBanUI === 'function') this.game.ui._syncMpBanUI();
+      if (showModal && typeof this.game.ui.showOnlineBanModal === 'function') {
+        this.game.ui.showOnlineBanModal(this.getBanInfo());
+      }
+    }
+  }
+
+  async checkBanStatus() {
+    await this.loadConfig();
+    const mp = this.game && this.game.mpClient;
+    if (mp && typeof mp.fetchBanStatus === 'function') {
+      const serverBan = await mp.fetchBanStatus(this.getClientId());
+      if (serverBan && serverBan.banned) {
+        this._applyBan({
+          reason: serverBan.reason || 1,
+          durationMin: serverBan.remainingMin || 1440,
+          expiresAt: serverBan.expiresAt || 0
+        }, false);
+        return this.getBanInfo();
+      }
+    }
+    return this.getBanInfo();
   }
 
   onStatus(cb) {
@@ -336,6 +444,13 @@ export class OnlineSessionManager {
   }
 
   connectAndJoin({ roomCode = 'PUB-TDM-1', mode = 'tdm', mapId = 'de_polvo', spectate = false, targetName = '', createLobby = false } = {}) {
+    if (this.isBanned()) {
+      const ban = this.getBanInfo();
+      if (this.game && this.game.ui && typeof this.game.ui.showOnlineBanModal === 'function') {
+        this.game.ui.showOnlineBanModal(ban);
+      }
+      return { ok: false, banned: true, message: 'Tu cuenta está bloqueada en modo online por Anti-Cheat.' };
+    }
     const mp = this.game && this.game.mpClient;
     if (!mp || !mp.isAvailable()) {
       return { ok: false, message: 'Servidor online no configurado todavía.' };
@@ -355,6 +470,7 @@ export class OnlineSessionManager {
     this.bannedWeaponsMask = 0;
     this._pendingLobbyHold = Boolean(createLobby && !spectate);
     this._preferredSpectateName = String(targetName || '');
+    this._flyWatchTimer = 0;
     this._clearAvatars();
     this._updateSpectatorEye();
 
@@ -371,7 +487,8 @@ export class OnlineSessionManager {
       secondary,
       skinId: skinIdx,
       name,
-      spectate: this.isSpectator
+      spectate: this.isSpectator,
+      clientId: this.getClientId()
     });
     if (!ok) return { ok: false, message: 'No se pudo iniciar la conexión.' };
 
@@ -583,6 +700,15 @@ export class OnlineSessionManager {
       if (!p.isGrounded) flags |= FLAG_JUMP;
       const wIdx = (this.game.weapons && this.game.weapons.activeIdx) || 0;
       const footY = p.body.position.y - (p.radius || 0.40);
+      const mapRef = this.game.map || this.game.arena;
+      const gY = (mapRef && mapRef.getGroundHeight) ? mapRef.getGroundHeight(p.body.position.x, p.body.position.z, footY + 0.5) : 0;
+      const aboveGround = footY - gY;
+      if (aboveGround > 2.6 || (!p.isGrounded && aboveGround > 1.4 && Math.abs((p.body.velocity && p.body.velocity.y) || 0) < 1.2)) {
+        flags |= FLAG_JUMP;
+        this._flyWatchTimer += safeDt;
+      } else {
+        this._flyWatchTimer = Math.max(0, this._flyWatchTimer - safeDt * 2.0);
+      }
       mp.sendState(p.body.position.x, footY, p.body.position.z, p.yaw || 0, p.pitch || 0, wIdx, flags);
     }
 
@@ -797,6 +923,14 @@ export class OnlineSessionManager {
       if (this.game && this.game.hud && this.game.hud.showToast) {
         this.game.hud.showToast('Fuiste expulsado de la sala por el anfitrión.', true, 3.6);
       }
+      return;
+    }
+
+    if (msg.op === OP_BANNED) {
+      this._applyBan({
+        reason: msg.reason || 1,
+        durationMin: msg.durationMin || 1440
+      }, true);
       return;
     }
 

@@ -33,6 +33,21 @@ pub const MAX_HORIZ_SPEED: f32 = 11.2;
 /// Leaky burst budget (meters) to absorb mobile packet jitter without allowing sustained speed-hacks.
 pub const MAX_BURST_BUDGET_M: f32 = 0.75;
 pub const BURST_REFILL_M_PER_S: f32 = 1.2;
+/// Extreme single-tick horizontal jump indicating teleport cheat.
+pub const TELEPORT_DIST_M: f32 = 14.0;
+
+/// Vertical / Fly-hack anti-cheat thresholds (calibrated to player.js: jump v0=6.9 m/s, g=22 m/s^2 -> max jump 1.08m, air ~0.63s).
+pub const MAX_UPWARD_SPEED: f32 = 11.5;
+pub const MAX_SINGLE_TICK_RISE_M: f32 = 1.35;
+pub const MAX_AIR_CLIMB_M: f32 = 2.35;
+pub const MAX_HOVER_AIR_MS: u16 = 2200;
+
+/// Auto-ban strike thresholds and default ban duration (24 hours = 1440 minutes).
+pub const BAN_DURATION_MIN: u16 = 1440;
+pub const BAN_FLY_STRIKES: u8 = 6;
+pub const BAN_SPEED_STRIKES: u8 = 10;
+pub const BAN_BOUNDS_STRIKES: u8 = 8;
+pub const BAN_COMBAT_STRIKES: u8 = 18;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RateBucket {
@@ -65,7 +80,7 @@ pub fn get_weapon(weapon_id: u8) -> WeaponSpec {
 }
 
 /// Validate horizontal delta using a leaky burst budget.
-/// Prevents sustained speed-hacks (>11.2 m/s) while allowing occasional packet jitter.
+/// Returns `(clamped_x, clamped_z, speed_clamped, is_teleport)`.
 pub fn validate_movement(
     prev_x: f32,
     prev_z: f32,
@@ -74,6 +89,18 @@ pub fn validate_movement(
     dt_ms: u32,
     burst_budget_m: &mut f32,
 ) -> (f32, f32, bool) {
+    let (cx, cz, clamped, _) = validate_movement_ex(prev_x, prev_z, next_x, next_z, dt_ms, burst_budget_m);
+    (cx, cz, clamped)
+}
+
+pub fn validate_movement_ex(
+    prev_x: f32,
+    prev_z: f32,
+    next_x: f32,
+    next_z: f32,
+    dt_ms: u32,
+    burst_budget_m: &mut f32,
+) -> (f32, f32, bool, bool) {
     let dt_s = (dt_ms.clamp(16, 400) as f32) * 0.001;
     // Refill burst budget slowly while player moves normally
     *burst_budget_m = (*burst_budget_m + BURST_REFILL_M_PER_S * dt_s).clamp(0.0, MAX_BURST_BUDGET_M);
@@ -84,21 +111,74 @@ pub fn validate_movement(
     let base_max = MAX_HORIZ_SPEED * dt_s;
 
     if dist <= base_max {
-        return (next_x, next_z, false);
+        return (next_x, next_z, false, false);
     }
 
     let excess = dist - base_max;
     if excess <= *burst_budget_m {
         *burst_budget_m -= excess;
-        return (next_x, next_z, false);
+        return (next_x, next_z, false, false);
     }
 
+    let is_teleport = dist >= TELEPORT_DIST_M;
     // Clamp to base_max + remaining burst budget and drain budget to 0
     let allowed = base_max + *burst_budget_m;
     *burst_budget_m = 0.0;
     let safe_dist = dist.max(0.001);
     let scale = allowed / safe_dist;
-    (prev_x + dx * scale, prev_z + dz * scale, true)
+    (prev_x + dx * scale, prev_z + dz * scale, true, is_teleport)
+}
+
+/// Validate vertical motion to catch fly-hacks, super-jumps, air-hovering, and elevator/noclip rises.
+/// Returns `fly_strike_delta` (0 when movement is physically valid).
+pub fn validate_vertical(
+    prev_y: f32,
+    raw_y: f32,
+    horiz_dist: f32,
+    dt_ms: u32,
+    is_airborne: bool,
+    y_clamped: bool,
+    air_time_ms: &mut u16,
+    climb_accum_m: &mut f32,
+) -> u8 {
+    let mut strikes: u8 = 0;
+    let dt_clamped = dt_ms.clamp(16, 400);
+    let dt_s = (dt_clamped as f32) * 0.001;
+    let dy = raw_y - prev_y;
+    let vy = dy / dt_s;
+
+    // 1. Exceeded map ceiling or sank under the floor
+    if y_clamped {
+        strikes = strikes.saturating_add(3);
+    }
+
+    // 2. Impossible vertical impulse / super-jump / upward teleport
+    if dy > MAX_SINGLE_TICK_RISE_M || (dy > 0.95 && vy > MAX_UPWARD_SPEED) {
+        strikes = strikes.saturating_add(3);
+    }
+
+    // 3. Airborne flight / air-hover / continuous airborne climb
+    if is_airborne {
+        *air_time_ms = air_time_ms.saturating_add(dt_clamped as u16);
+        if dy > 0.0 {
+            *climb_accum_m += dy;
+        }
+        if *climb_accum_m > MAX_AIR_CLIMB_M {
+            strikes = strikes.saturating_add(3);
+        }
+        if *air_time_ms > MAX_HOVER_AIR_MS && vy > -1.5 {
+            strikes = strikes.saturating_add(2);
+        }
+    } else {
+        // Spoofed grounded flag while levitating straight up (cannot climb a ramp without moving horizontally)
+        if dy > 0.35 && horiz_dist < 0.18 {
+            strikes = strikes.saturating_add(2);
+        }
+        *air_time_ms = 0;
+        *climb_accum_m = 0.0;
+    }
+
+    strikes
 }
 
 /// Compute authoritative damage (ignoring any client-claimed damage values).

@@ -40,6 +40,12 @@ Se incorporaron dos nuevos sistemas instanciados pooled en `VFXManager`:
 - **Nubes direccionales de polvo:** al impactar en paredes, concreto, arena, madera o metal, salta una ráfaga de polvo orientada según la normal real en espacio mundo de la superficie golpeada.
 - **Escombros y astillas con física:** fragmentos rotatorios con gravedad y rebote teñidos según el material (polvo de concreto, chispas doradas en metal, astillas en madera y arena).
 
+### 5. Seguridad reforzada en Cloudflare Workers y Anti-Cheat con baneo online automático
+- **Detección autoritativa en Rust/WASM (`vf-mp-core`):** techos verticales calibrados por mapa (`6.5 m – 8.5 m`) y validación física anti-fly (vuelo, levitación/air-hover sostenido, súper-salto, noclip bajo el suelo), anti-teletransporte, anti-speedhack, límites de mapa y spoofing de combate/armas (sin falsos positivos en saltos legítimos).
+- **Baneo persistente en Cloudflare Durable Objects (`vanguard-field-mp`):** nuevo opcode `OP_BANNED (0x8D)`, cierre `4003`, registro global SQLite por hash SHA-256 de IP y `cid` de cuenta/dispositivo, y endpoint `GET /ban-status`.
+- **Endurecimiento perimetral:** validación estricta de `Origin` con parser URL anti-CSWSH (bloquea `@evil.com` y orígenes no autorizados), lista blanca de métodos HTTP (`GET/HEAD/OPTIONS`), rate-limit en borde para proteger la cuota Free Tier, aislamiento de salas internas y cabeceras `HSTS`, `CSP`, `X-Frame-Options: DENY` y `nosniff`.
+- **Cartel de baneo y bloqueo en cliente:** al detectarse una infracción aparece un modal de alerta **BANEADO DEL MODO ONLINE** con el motivo y tiempo restante, y se bloquea el acceso a partidas públicas, salas privadas y modo espectador (manteniendo disponible el modo offline contra bots).
+
 ---
 
 ## Novedades de la versión v7.4

@@ -168,4 +168,46 @@ const cMsgLen = chatMsg.payload[4 + cNameLen];
 const cText = new TextDecoder().decode(chatMsg.payload.subarray(5 + cNameLen, 5 + cNameLen + cMsgLen));
 assert.equal(cText, 'Hola equipo, vamos a sitio A!', 'Expected exact UTF-8 chat text');
 
-console.log(`WASM_MP_SERVER_V73_TEST_PASS (wasm=${wasmBytes.byteLength}B, stateBlob=${stLen}B)`);
+// 9. Security: Fly-hack above map ceiling must emit OP_BANNED(0x8D, reason=1) and disconnect
+ex.mp_init_room(0, 2, 90000);
+const fFly = ex.mp_connect_slot(0, 90000);
+send(fFly, encodeJoin(0, 1, 'SkyHacker'), 90050);
+let flyBanFrame = null;
+for (let step = 1; step <= 6; step++) {
+  const t = 90400 + step * 66;
+  const frames = send(fFly, encodeState(step, 0.0, step * 3.5, 0.0, 0.0, 0.0, 0, 1 | 64, t), t);
+  const found = frames.find((f) => f.targetMode === 1 && f.targetPid === fFly && f.payload[0] === 0x8D);
+  if (found) { flyBanFrame = found; break; }
+}
+assert.ok(flyBanFrame, 'Expected OP_BANNED (0x8D) for fly-hack');
+assert.equal(flyBanFrame.payload[1], 1, 'Expected BAN_REASON_FLY (1)');
+assert.equal(ex.mp_player_count(), 0, 'Expected fly-hacker slot disconnected');
+
+// 10. Security: Teleport cheat must emit OP_BANNED(0x8D, reason=2)
+ex.mp_init_room(0, 2, 100000);
+const fTele = ex.mp_connect_slot(0, 100000);
+send(fTele, encodeJoin(0, 1, 'TeleHacker'), 100050);
+let teleBanFrame = null;
+for (let step = 1; step <= 5; step++) {
+  const t = 100400 + step * 66;
+  const tx = step % 2 === 0 ? -35.0 : 35.0;
+  const frames = send(fTele, encodeState(step, tx, 0.0, 0.0, 0.0, 0.0, 0, 1, t), t);
+  const found = frames.find((f) => f.targetMode === 1 && f.targetPid === fTele && f.payload[0] === 0x8D);
+  if (found) { teleBanFrame = found; break; }
+}
+assert.ok(teleBanFrame, 'Expected OP_BANNED (0x8D) for teleport cheat');
+assert.equal(teleBanFrame.payload[1], 2, 'Expected BAN_REASON_SPEED (2)');
+
+// 11. Security: Legitimate normal jump arc must NOT ban
+ex.mp_init_room(0, 2, 110000);
+const fLegit = ex.mp_connect_slot(0, 110000);
+send(fLegit, encodeJoin(0, 1, 'LegitPlayer'), 110050);
+const legitArc = [[0.0, 1], [0.42, 65], [0.80, 65], [1.04, 65], [0.88, 65], [0.45, 65], [0.0, 1]];
+for (let i = 0; i < legitArc.length; i++) {
+  const t = 110400 + i * 66;
+  const frames = send(fLegit, encodeState(i + 1, -4.5, legitArc[i][0], -45.0, 0.0, 0.0, 0, legitArc[i][1], t), t);
+  assert.ok(!frames.some((f) => f.payload[0] === 0x8D), 'Legitimate jump must never ban');
+}
+assert.equal(ex.mp_player_count(), 1, 'Legitimate player remains connected');
+
+console.log(`WASM_MP_SERVER_V75_SECURITY_TEST_PASS (wasm=${wasmBytes.byteLength}B, stateBlob=${stLen}B)`);

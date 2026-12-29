@@ -178,6 +178,15 @@
       </button>
     </div>
 
+    <div id="mp-lobby-ban-banner" class="mp-ban-banner" hidden role="alert">
+      <div class="mp-ban-banner-head">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L4 5v6c0 5.2 3.4 9.8 8 11 4.6-1.2 8-5.8 8-11V5l-8-3z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 9l6 6M15 9l-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+        <span>ACCESO ONLINE BLOQUEADO · ANTI-CHEAT</span>
+      </div>
+      <div id="mp-lobby-ban-reason" class="mp-ban-banner-reason">Se detectó actividad no permitida.</div>
+      <div id="mp-lobby-ban-time" class="mp-ban-banner-time">Solo puedes jugar en modo práctica con bots mientras dure el bloqueo.</div>
+    </div>
+
     <div class="mp-lobby-tabs" role="tablist" aria-label="Opciones multijugador">
       <button type="button" class="mp-lobby-tab is-active" data-mptab="quick" role="tab" aria-selected="true">PARTIDA RÁPIDA</button>
       <button type="button" class="mp-lobby-tab" data-mptab="create" role="tab" aria-selected="false">CREAR SALA</button>
@@ -621,6 +630,31 @@
     <div class="mp-waiting-footer">
       <button id="btn-mp-host-start" type="button" class="btn btn-primary" hidden>INICIAR PARTIDA</button>
       <button id="btn-mp-waiting-leave" type="button" class="btn btn-danger">SALIR DE LA SALA</button>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================
+     ANTI-CHEAT ONLINE BAN MODAL (V7.5)
+     =================================================================== -->
+<section id="mp-ban-screen" class="screen-overlay" hidden role="alertdialog" aria-modal="true" aria-labelledby="mp-ban-title">
+  <div class="panel-card mp-ban-card">
+    <div class="mp-ban-shield" aria-hidden="true">
+      <svg width="34" height="34" viewBox="0 0 24 24"><path d="M12 2L4 5v6c0 5.4 3.5 10.2 8 11.5 4.5-1.3 8-6.1 8-11.5V5l-8-3z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 9l6 6M15 9l-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+    </div>
+    <div class="menu-eyebrow" style="color:#fca5a5;">SISTEMA ANTI-CHEAT · SEGURIDAD ONLINE</div>
+    <h2 id="mp-ban-title" class="panel-title" style="color:#fef2f2;margin:4px 0 6px;">BANEADO DEL MODO ONLINE</h2>
+    <p class="menu-subtitle" style="color:#fecaca;margin-bottom:8px;">Tu conexión fue bloqueada por el servidor de seguridad de Vanguard Field.</p>
+
+    <div class="mp-ban-reason-box">
+      <div class="mp-ban-reason-lbl">MOTIVO DETECTADO</div>
+      <div id="mp-ban-reason" class="mp-ban-reason-val">Vuelo / elevación ilegal detectada (Fly-Hack)</div>
+      <div id="mp-ban-duration" class="mp-ban-meta">Bloqueo activo · Tiempo restante: 24h</div>
+    </div>
+
+    <p style="font-size:0.80rem;color:rgba(254,226,226,0.82);margin:0 0 16px;">El acceso a partidas multijugador online queda deshabilitado mientras dure la sanción. Aún puedes jugar contra bots offline.</p>
+    <div class="btn-row" style="justify-content:center;">
+      <button id="btn-mp-ban-menu" type="button" class="btn btn-danger">VOLVER AL MENÚ</button>
     </div>
   </div>
 </section>

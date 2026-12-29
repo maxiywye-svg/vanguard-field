@@ -151,7 +151,7 @@ export class SettingsAndMenuUI {
     const ids = [
       'loading-screen', 'menu-screen', 'skins-screen', 'loadout-screen',
       'match-config-screen', 'settings-screen', 'pause-screen', 'gameover-screen',
-      'mp-lobby-screen', 'mp-waiting-screen', 'social-screen'
+      'mp-lobby-screen', 'mp-waiting-screen', 'mp-ban-screen', 'social-screen'
     ];
     for (const id of ids) {
       const el = vfEl(id);
@@ -2164,6 +2164,14 @@ export class SettingsAndMenuUI {
     if (!online.isServerConfigured) {
       return { ok: false, message: 'Servidor online aún no configurado.' };
     }
+    const ban = (typeof online.checkBanStatus === 'function')
+      ? await online.checkBanStatus()
+      : (online.getBanInfo ? online.getBanInfo() : null);
+    if (ban && ban.banned) {
+      this._syncMpBanUI();
+      this.showOnlineBanModal(ban);
+      return { ok: false, banned: true, message: 'Tu acceso online está bloqueado por el sistema Anti-Cheat.' };
+    }
     const cleanCode = String(roomCode || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16) || this._makeRoomCode();
     const safeMode = mode === 'ffa' ? 'ffa' : 'tdm';
     const safeMap = mapId || 'de_polvo';
@@ -2400,6 +2408,9 @@ export class SettingsAndMenuUI {
       }
     });
     on('btn-mp-waiting-leave', () => {
+      this.showScreen('menu-screen');
+    });
+    on('btn-mp-ban-menu', () => {
       this.showScreen('menu-screen');
     });
 
@@ -2642,24 +2653,92 @@ export class SettingsAndMenuUI {
       this._setMpTab('quick');
     }
     if (this.game.online) {
-      this.game.online.loadConfig().then(() => {
+      this.game.online.loadConfig().then(async () => {
+        if (typeof this.game.online.checkBanStatus === 'function') {
+          await this.game.online.checkBanStatus();
+        }
         this._syncMpServerStatus();
+        this._syncMpBanUI();
       }).catch(() => {});
     }
     this._syncMpServerStatus();
+    this._syncMpBanUI();
     if (this.game.social && typeof this.game.social.getSnapshot === 'function') {
       this._renderLobbyFriends(this.game.social.getSnapshot());
     }
+  }
+
+  _formatBanRemaining(remMin) {
+    const mins = Math.max(1, Number(remMin) || 1);
+    if (mins >= 60) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    }
+    return `${mins} min`;
+  }
+
+  showOnlineBanModal(banInfo = null) {
+    const online = this.game && this.game.online;
+    const info = banInfo || (online && online.getBanInfo ? online.getBanInfo() : null) || {
+      reasonText: 'Actividad no permitida detectada por Anti-Cheat',
+      remainingMin: 1440
+    };
+    if (document.pointerLockElement && document.exitPointerLock) {
+      try { document.exitPointerLock(); } catch { /* ignore */ }
+    }
+    if (this.game && this.game.match && this.game.match.state === 'playing') {
+      this.game.match.state = 'menu';
+    }
+    this.hideAllScreens();
+    const hud = vfEl('hud-root');
+    if (hud) hud.hidden = true;
+    const tc = vfEl('touch-controls');
+    if (tc) tc.hidden = true;
+
+    const reasonEl = vfEl('mp-ban-reason');
+    if (reasonEl) reasonEl.textContent = info.reasonText || 'Trampas / actividad ilegal detectada';
+    const durEl = vfEl('mp-ban-duration');
+    if (durEl) durEl.textContent = `Bloqueo activo · Tiempo restante: ${this._formatBanRemaining(info.remainingMin || info.durationMin || 1440)}`;
+    const scr = vfEl('mp-ban-screen');
+    if (scr) scr.hidden = false;
+    this._syncMpBanUI();
+  }
+
+  _syncMpBanUI() {
+    const online = this.game && this.game.online;
+    const info = (online && typeof online.getBanInfo === 'function') ? online.getBanInfo() : null;
+    const banned = Boolean(info && info.banned);
+
+    const banner = vfEl('mp-lobby-ban-banner');
+    if (banner) banner.hidden = !banned;
+    if (banned) {
+      const rEl = vfEl('mp-lobby-ban-reason');
+      if (rEl) rEl.textContent = `Motivo: ${info.reasonText || 'Anti-Cheat'}`;
+      const tEl = vfEl('mp-lobby-ban-time');
+      if (tEl) tEl.textContent = `Tiempo restante: ${this._formatBanRemaining(info.remainingMin)} · Modo offline con bots disponible.`;
+    }
+    const lobbyCard = document.querySelector('#mp-lobby-screen .mp-lobby-card');
+    if (lobbyCard) lobbyCard.classList.toggle('is-banned', banned);
+
+    const lockIds = ['btn-mp-quickplay', 'btn-mp-connect', 'btn-mp-join-play', 'btn-mp-join-spectate'];
+    for (const id of lockIds) {
+      const b = vfEl(id);
+      if (b) b.disabled = banned;
+    }
+    this._syncMpServerStatus();
   }
 
   _syncMpServerStatus() {
     const pill = vfEl('mp-server-status');
     if (!pill) return;
     const online = this.game && this.game.online;
+    const banned = Boolean(online && typeof online.isBanned === 'function' && online.isBanned());
     const ready = Boolean(online && online.isServerConfigured);
     const connected = Boolean(this.game && this.game.mpClient && this.game.mpClient.connected);
-    pill.classList.toggle('is-local', !ready && !connected);
-    pill.textContent = connected ? 'Conectado' : (ready ? 'Servidor listo' : 'Sin servidor');
+    pill.classList.toggle('is-banned', banned);
+    pill.classList.toggle('is-local', !banned && !ready && !connected);
+    pill.textContent = banned ? 'ONLINE BLOQUEADO' : (connected ? 'Conectado' : (ready ? 'Servidor listo' : 'Sin servidor'));
   }
 
   _showMpLobbyFeedback(message, isError = false) {

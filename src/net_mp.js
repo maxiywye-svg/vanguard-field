@@ -27,6 +27,14 @@ export const OP_CHAT_MSG = 0x89;
 export const OP_PLAYER_INFO = 0x8A;
 export const OP_ROOM_CONFIG = 0x8B;
 export const OP_KICKED = 0x8C;
+export const OP_BANNED = 0x8D;
+export const BAN_REASONS = {
+    1: 'Vuelo / elevación ilegal detectada (Fly-Hack)',
+    2: 'Velocidad ilegal o teletransporte detectado (Speed-Hack)',
+    3: 'Salida de los límites del mapa / Noclip detectado',
+    4: 'Manipulación de armas o impactos detectada (Combat Cheat)',
+    5: 'Abuso de paquetes / Flood contra el servidor'
+};
 export const HOST_ACT_START = 1;
 export const HOST_ACT_SET_TEAM = 2;
 export const HOST_ACT_BAN_WEAPON = 3;
@@ -42,6 +50,7 @@ export const ERR_BAD_PACKET = 2;
 export const ERR_ROOM_FULL = 3;
 export const ERR_INVALID_ACTION = 4;
 export const ERR_ROOM_EMPTY = 5;
+export const ERR_BANNED = 6;
 export const MAX_CHAT_LEN = 96;
 export const FLAG_ALIVE = 1 << 0;
 export const FLAG_CROUCH = 1 << 1;
@@ -273,6 +282,13 @@ export function decodeServerMessage(raw) {
     if (op === OP_KICKED && u8.byteLength >= 2) {
         return { op, reason: dv.getUint8(1) };
     }
+    if (op === OP_BANNED && u8.byteLength >= 4) {
+        return {
+            op,
+            reason: dv.getUint8(1),
+            durationMin: dv.getUint16(2, true)
+        };
+    }
     return null;
 }
 export function encodeHostAction(action, targetPid = 0, value = 0) {
@@ -325,6 +341,29 @@ export class MultiplayerClient {
     isAvailable() {
         return Boolean(this.endpoint && this.endpoint.startsWith('wss://'));
     }
+    async fetchBanStatus(clientId = '') {
+        const base = this.getHttpBase();
+        if (!base)
+            return null;
+        const safeCid = encodeURIComponent(String(clientId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48));
+        try {
+            const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            const t = ctrl ? window.setTimeout(() => ctrl.abort(), 3000) : null;
+            const qs = safeCid ? `?cid=${safeCid}` : '';
+            const res = await fetch(`${base}/ban-status${qs}`, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+            if (t !== null)
+                clearTimeout(t);
+            if (!res.ok)
+                return null;
+            const data = await res.json();
+            if (!data || !data.ok)
+                return null;
+            return data;
+        }
+        catch {
+            return null;
+        }
+    }
     async fetchRoomInfo(roomCode) {
         const base = this.getHttpBase();
         if (!base)
@@ -359,7 +398,9 @@ export class MultiplayerClient {
         this.disconnect();
         const safeRoom = encodeURIComponent(roomCode.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16) || 'PUBLIC-1');
         const spectateQs = joinOpts.spectate ? '&spectate=1' : '';
-        const url = `${this.endpoint.replace(/\/$/, '')}/ws/${safeRoom}?mode=${mode}&map=${Math.max(0, Math.min(10, mapId | 0))}${spectateQs}`;
+        const cleanCid = String(joinOpts.clientId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48);
+        const cidQs = cleanCid ? `&cid=${encodeURIComponent(cleanCid)}` : '';
+        const url = `${this.endpoint.replace(/\/$/, '')}/ws/${safeRoom}?mode=${mode}&map=${Math.max(0, Math.min(10, mapId | 0))}${spectateQs}${cidQs}`;
         this.isSpectator = Boolean(joinOpts.spectate);
         if (this.onStatusCb)
             this.onStatusCb('connecting', safeRoom);
@@ -396,7 +437,7 @@ export class MultiplayerClient {
             this.connected = false;
             this.ws = null;
             if (this.onStatusCb)
-                this.onStatusCb('disconnected', ev.reason || String(ev.code || ''));
+                this.onStatusCb('disconnected', `${ev.code || ''}:${ev.reason || ''}`);
         });
         ws.addEventListener('error', () => {
             if (this.ws !== ws)

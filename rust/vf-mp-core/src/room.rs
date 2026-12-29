@@ -75,6 +75,12 @@ pub struct Player {
     pub respawn_at_ms: u32,
     pub respawn_lock_ms: u32,
     pub move_burst_m: f32,
+    pub air_time_ms: u16,
+    pub climb_accum_m: f32,
+    pub fly_strikes: u8,
+    pub speed_strikes: u8,
+    pub bounds_strikes: u8,
+    pub clean_ticks: u8,
     pub strikes: u8,
     pub rate: RateBucket,
 }
@@ -117,6 +123,12 @@ impl Player {
             respawn_at_ms: 0,
             respawn_lock_ms: 0,
             move_burst_m: anticheat::MAX_BURST_BUDGET_M,
+            air_time_ms: 0,
+            climb_accum_m: 0.0,
+            fly_strikes: 0,
+            speed_strikes: 0,
+            bounds_strikes: 0,
+            clean_ticks: 0,
             strikes: 0,
             rate: RateBucket { tokens: anticheat::MAX_BURST_TOKENS, last_ms: 0 },
         }
@@ -457,7 +469,7 @@ impl Room {
 
         match data[0] {
             OP_JOIN => self.on_join(pid, data, now_ms, out),
-            OP_STATE => self.on_state(pid, data, now_ms),
+            OP_STATE => self.on_state(pid, data, now_ms, out),
             OP_HIT_CLAIM => self.on_hit_claim(pid, data, now_ms, out),
             OP_RESPAWN_REQ => self.on_respawn_req(pid, now_ms, out),
             OP_PING => self.on_ping(pid, data, now_ms, out),
@@ -624,53 +636,124 @@ impl Room {
         self.push_snapshot(now_ms, out);
     }
 
-    fn on_state(&mut self, pid: u8, data: &[u8], now_ms: u32) {
+    fn ban_player(&mut self, pid: u8, reason: u8, duration_min: u16, now_ms: u32, out: &mut OutWriter<'_>) {
+        // S2C_BANNED [op:1, reason:1, duration_min_u16:2] = 4 bytes
+        let mut pkt = [0u8; 4];
+        pkt[0] = OP_BANNED;
+        pkt[1] = reason;
+        write_u16(&mut pkt, 2, duration_min);
+        out.push_envelope(TARGET_UNICAST, pid, &pkt);
+        self.disconnect(pid, now_ms, out);
+    }
+
+    fn on_state(&mut self, pid: u8, data: &[u8], now_ms: u32, out: &mut OutWriter<'_>) {
         let idx = pid as usize;
         let Some(st) = decode_state(data) else { return; };
         let map_id = self.map_id;
-        let p = &mut self.players[idx];
-        if !p.joined || p.is_spectator || !p.alive || p.downed {
-            return;
-        }
-        // Ignore stale in-flight packets right after spawn/respawn
-        if p.respawn_lock_ms != 0 && p.respawn_lock_ms.wrapping_sub(now_ms) < 0x8000_0000 {
-            return;
-        }
-        p.respawn_lock_ms = 0;
+        let mut ban_reason: u8 = 0;
 
-        // Drop out-of-order / replayed state packets
-        if p.has_seq {
-            let diff = st.seq.wrapping_sub(p.last_seq);
-            if diff == 0 || diff >= 32768 {
+        {
+            let p = &mut self.players[idx];
+            if !p.joined || p.is_spectator || !p.alive || p.downed {
                 return;
             }
+            // Ignore stale in-flight packets right after spawn/respawn
+            if p.respawn_lock_ms != 0 && p.respawn_lock_ms.wrapping_sub(now_ms) < 0x8000_0000 {
+                return;
+            }
+            p.respawn_lock_ms = 0;
+
+            // Drop out-of-order / replayed state packets
+            if p.has_seq {
+                let diff = st.seq.wrapping_sub(p.last_seq);
+                if diff == 0 || diff >= 32768 {
+                    return;
+                }
+            }
+
+            let dt_ms = now_ms.wrapping_sub(p.last_move_ms).clamp(16, 400);
+            let prev_x = p.x;
+            let prev_y = p.y;
+            let prev_z = p.z;
+            let (vx, vz, speed_clamped, is_teleport) = anticheat::validate_movement_ex(
+                prev_x,
+                prev_z,
+                st.x,
+                st.z,
+                dt_ms,
+                &mut p.move_burst_m,
+            );
+            let (cx, cy, cz, horiz_bounds_clamped, y_clamped) = maps::clamp_to_map_detailed(map_id, vx, st.y, vz);
+            let horiz_dist = ((cx - prev_x) * (cx - prev_x) + (cz - prev_z) * (cz - prev_z)).sqrt();
+            let is_airborne = (st.flags & FLAG_JUMP) != 0;
+
+            let fly_delta = anticheat::validate_vertical(
+                prev_y,
+                st.y,
+                horiz_dist,
+                dt_ms,
+                is_airborne,
+                y_clamped,
+                &mut p.air_time_ms,
+                &mut p.climb_accum_m,
+            );
+
+            let mut any_violation = false;
+            if fly_delta > 0 {
+                any_violation = true;
+                p.fly_strikes = p.fly_strikes.saturating_add(fly_delta);
+                p.strikes = p.strikes.saturating_add(fly_delta);
+            }
+            if speed_clamped {
+                any_violation = true;
+                let add = if is_teleport { 4 } else { 1 };
+                p.speed_strikes = p.speed_strikes.saturating_add(add);
+                p.strikes = p.strikes.saturating_add(add);
+            }
+            if horiz_bounds_clamped {
+                any_violation = true;
+                p.bounds_strikes = p.bounds_strikes.saturating_add(2);
+                p.strikes = p.strikes.saturating_add(1);
+            }
+
+            if any_violation {
+                p.clean_ticks = 0;
+                if p.fly_strikes >= anticheat::BAN_FLY_STRIKES {
+                    ban_reason = BAN_REASON_FLY;
+                } else if p.speed_strikes >= anticheat::BAN_SPEED_STRIKES {
+                    ban_reason = BAN_REASON_SPEED;
+                } else if p.bounds_strikes >= anticheat::BAN_BOUNDS_STRIKES {
+                    ban_reason = BAN_REASON_BOUNDS;
+                }
+            } else {
+                // Clean movement gradually decays transient lag strikes
+                p.clean_ticks = p.clean_ticks.saturating_add(1);
+                if p.clean_ticks >= 30 {
+                    p.clean_ticks = 0;
+                    p.fly_strikes = p.fly_strikes.saturating_sub(1);
+                    p.speed_strikes = p.speed_strikes.saturating_sub(1);
+                    p.bounds_strikes = p.bounds_strikes.saturating_sub(1);
+                }
+            }
+
+            // Do not accept illegal fly coordinates into authoritative state
+            p.x = cx;
+            p.y = if fly_delta > 0 && st.y > prev_y { prev_y } else { cy };
+            p.z = cz;
+            p.yaw = st.yaw;
+            p.pitch = st.pitch.clamp(-1.55, 1.55);
+            if st.weapon_id == p.primary_weapon || st.weapon_id == p.secondary_weapon {
+                p.weapon_id = st.weapon_id;
+            }
+            p.flags = (st.flags & !FLAG_DOWNED) | FLAG_ALIVE;
+            p.last_seq = st.seq;
+            p.has_seq = true;
+            p.last_move_ms = now_ms;
         }
 
-        let dt_ms = now_ms.wrapping_sub(p.last_move_ms).clamp(16, 400);
-        let (vx, vz, speed_clamped) = anticheat::validate_movement(
-            p.x,
-            p.z,
-            st.x,
-            st.z,
-            dt_ms,
-            &mut p.move_burst_m,
-        );
-        let (cx, cy, cz, bounds_clamped) = maps::clamp_to_map(map_id, vx, st.y, vz);
-        if speed_clamped || bounds_clamped {
-            p.strikes = p.strikes.saturating_add(1);
+        if ban_reason != 0 {
+            self.ban_player(pid, ban_reason, anticheat::BAN_DURATION_MIN, now_ms, out);
         }
-        p.x = cx;
-        p.y = cy;
-        p.z = cz;
-        p.yaw = st.yaw;
-        p.pitch = st.pitch.clamp(-1.55, 1.55);
-        if st.weapon_id == p.primary_weapon || st.weapon_id == p.secondary_weapon {
-            p.weapon_id = st.weapon_id;
-        }
-        p.flags = (st.flags & !FLAG_DOWNED) | FLAG_ALIVE;
-        p.last_seq = st.seq;
-        p.has_seq = true;
-        p.last_move_ms = now_ms;
     }
 
     fn on_hit_claim(&mut self, attacker_id: u8, data: &[u8], now_ms: u32, out: &mut OutWriter<'_>) {
@@ -692,14 +775,17 @@ impl Room {
         if self.mode == MODE_TDM && self.players[aid].team == self.players[tid].team {
             return;
         }
-        // Strike enforcement: throttle persistent cheaters/spammers
-        if self.players[aid].strikes >= 40 {
-            out.push_envelope(TARGET_UNICAST, attacker_id, &[OP_ERROR, ERR_RATE_LIMITED]);
+        // Strike enforcement: auto-ban persistent combat cheaters
+        if self.players[aid].strikes >= anticheat::BAN_COMBAT_STRIKES {
+            self.ban_player(attacker_id, BAN_REASON_COMBAT, anticheat::BAN_DURATION_MIN, now_ms, out);
             return;
         }
         // Block hit-claim replay with identical sequence number
         if self.players[aid].has_hit_seq && claim.seq == self.players[aid].last_hit_seq {
-            self.players[aid].strikes = self.players[aid].strikes.saturating_add(1);
+            self.players[aid].strikes = self.players[aid].strikes.saturating_add(2);
+            if self.players[aid].strikes >= anticheat::BAN_COMBAT_STRIKES {
+                self.ban_player(attacker_id, BAN_REASON_COMBAT, anticheat::BAN_DURATION_MIN, now_ms, out);
+            }
             return;
         }
         self.players[aid].last_hit_seq = claim.seq;
@@ -719,7 +805,11 @@ impl Room {
             || claim.weapon_id == self.players[aid].primary_weapon
             || claim.weapon_id == self.players[aid].secondary_weapon;
         if !owns_weapon {
-            self.players[aid].strikes = self.players[aid].strikes.saturating_add(2);
+            self.players[aid].strikes = self.players[aid].strikes.saturating_add(3);
+            if self.players[aid].strikes >= anticheat::BAN_COMBAT_STRIKES {
+                self.ban_player(attacker_id, BAN_REASON_COMBAT, anticheat::BAN_DURATION_MIN, now_ms, out);
+                return;
+            }
             out.push_envelope(TARGET_UNICAST, attacker_id, &[OP_ERROR, ERR_INVALID_ACTION]);
             return;
         }
@@ -836,6 +926,8 @@ impl Room {
         p.respawn_lock_ms = now_ms.wrapping_add(RESPAWN_LOCK_MS);
         p.last_move_ms = p.respawn_lock_ms;
         p.move_burst_m = anticheat::MAX_BURST_BUDGET_M;
+        p.air_time_ms = 0;
+        p.climb_accum_m = 0.0;
         p.has_seq = false;
         let mut ev = [0u8; 10];
         ev[0] = OP_PLAYER_EVENT; ev[1] = EV_RESPAWN; ev[2] = pid as u8; ev[3] = team;
@@ -1675,6 +1767,144 @@ mod tests {
         };
         assert!(buf[..kick_len].windows(2).any(|w| w == [OP_KICKED, 1]));
         assert!(!r.players[p1 as usize].active);
+    }
+
+    #[test]
+    fn test_anticheat_fly_hover_teleport_and_legit_jump() {
+        let mk_join = |name: &[u8]| {
+            let mut p = [0u8; 22];
+            p[0] = OP_JOIN; p[1] = 0; p[2] = 1; p[3] = 0; p[4] = name.len() as u8;
+            p[5..5 + name.len()].copy_from_slice(name);
+            p[..5 + name.len()].to_vec()
+        };
+        let mk_state = |seq: u16, x: f32, y: f32, z: f32, flags: u8, ms: u32| {
+            let mut p = [0u8; 19];
+            p[0] = OP_STATE;
+            write_u16(&mut p, 1, seq);
+            write_i16(&mut p, 3, quant_pos(x));
+            write_i16(&mut p, 5, quant_pos(y));
+            write_i16(&mut p, 7, quant_pos(z));
+            p[13] = 0;
+            p[14] = flags;
+            write_u32(&mut p, 15, ms);
+            p
+        };
+
+        // 1) Legitimate jump arc must produce 0 fly strikes and NOT ban
+        {
+            let mut r = Room::new();
+            r.init(MODE_FFA, 2, 1000);
+            let p0 = r.connect(1000) as u8;
+            let mut buf = [0u8; 4096];
+            {
+                let mut ow = OutWriter::new(&mut buf);
+                r.handle_message(p0, &mk_join(b"Legit"), 1020, &mut ow);
+            }
+            let sx = r.players[p0 as usize].x;
+            let sz = r.players[p0 as usize].z;
+            let arc = [
+                (0.0, FLAG_ALIVE),
+                (0.42, FLAG_ALIVE | FLAG_JUMP),
+                (0.80, FLAG_ALIVE | FLAG_JUMP),
+                (1.04, FLAG_ALIVE | FLAG_JUMP),
+                (0.95, FLAG_ALIVE | FLAG_JUMP),
+                (0.62, FLAG_ALIVE | FLAG_JUMP),
+                (0.18, FLAG_ALIVE | FLAG_JUMP),
+                (0.0, FLAG_ALIVE),
+            ];
+            for (i, (y, fl)) in arc.iter().enumerate() {
+                let t = 1400 + (i as u32) * 66;
+                let mut ow = OutWriter::new(&mut buf);
+                r.handle_message(p0, &mk_state((i + 1) as u16, sx, *y, sz, *fl, t), t, &mut ow);
+            }
+            assert!(r.players[p0 as usize].active);
+            assert_eq!(r.players[p0 as usize].fly_strikes, 0);
+        }
+
+        // 2) Fly-hack ascending above map ceiling must emit OP_BANNED(BAN_REASON_FLY)
+        {
+            let mut r = Room::new();
+            r.init(MODE_FFA, 2, 1000);
+            let p0 = r.connect(1000) as u8;
+            let mut buf = [0u8; 4096];
+            {
+                let mut ow = OutWriter::new(&mut buf);
+                r.handle_message(p0, &mk_join(b"Flyer"), 1020, &mut ow);
+            }
+            let sx = r.players[p0 as usize].x;
+            let sz = r.players[p0 as usize].z;
+            let mut banned = false;
+            for step in 1u16..=6 {
+                let t = 1400 + (step as u32) * 66;
+                let pos = {
+                    let mut ow = OutWriter::new(&mut buf);
+                    r.handle_message(p0, &mk_state(step, sx, (step as f32) * 3.5, sz, FLAG_ALIVE | FLAG_JUMP, t), t, &mut ow);
+                    ow.pos
+                };
+                if buf[..pos].windows(2).any(|w| w == [OP_BANNED, BAN_REASON_FLY]) {
+                    banned = true;
+                    break;
+                }
+            }
+            assert!(banned, "Expected OP_BANNED(BAN_REASON_FLY) for sky fly-hack");
+            assert!(!r.players[p0 as usize].active);
+        }
+
+        // 3) Sustained air-hover (staying at y=1.0 airborne for >3s) must emit OP_BANNED(BAN_REASON_FLY)
+        {
+            let mut r = Room::new();
+            r.init(MODE_FFA, 2, 1000);
+            let p0 = r.connect(1000) as u8;
+            let mut buf = [0u8; 4096];
+            {
+                let mut ow = OutWriter::new(&mut buf);
+                r.handle_message(p0, &mk_join(b"Hover"), 1020, &mut ow);
+            }
+            let sx = r.players[p0 as usize].x;
+            let sz = r.players[p0 as usize].z;
+            let mut banned = false;
+            for step in 1u16..=35 {
+                let t = 1400 + (step as u32) * 120;
+                let y = if step == 1 { 0.5 } else { 1.0 };
+                let pos = {
+                    let mut ow = OutWriter::new(&mut buf);
+                    r.handle_message(p0, &mk_state(step, sx, y, sz, FLAG_ALIVE | FLAG_JUMP, t), t, &mut ow);
+                    ow.pos
+                };
+                if buf[..pos].windows(2).any(|w| w == [OP_BANNED, BAN_REASON_FLY]) {
+                    banned = true;
+                    break;
+                }
+            }
+            assert!(banned, "Expected OP_BANNED(BAN_REASON_FLY) for sustained air-hover");
+        }
+
+        // 4) Repeated horizontal teleport must emit OP_BANNED(BAN_REASON_SPEED)
+        {
+            let mut r = Room::new();
+            r.init(MODE_FFA, 2, 1000);
+            let p0 = r.connect(1000) as u8;
+            let mut buf = [0u8; 4096];
+            {
+                let mut ow = OutWriter::new(&mut buf);
+                r.handle_message(p0, &mk_join(b"Tele"), 1020, &mut ow);
+            }
+            let mut banned = false;
+            for step in 1u16..=5 {
+                let t = 1400 + (step as u32) * 66;
+                let tx = if step % 2 == 0 { -35.0 } else { 35.0 };
+                let pos = {
+                    let mut ow = OutWriter::new(&mut buf);
+                    r.handle_message(p0, &mk_state(step, tx, 0.0, 0.0, FLAG_ALIVE, t), t, &mut ow);
+                    ow.pos
+                };
+                if buf[..pos].windows(2).any(|w| w == [OP_BANNED, BAN_REASON_SPEED]) {
+                    banned = true;
+                    break;
+                }
+            }
+            assert!(banned, "Expected OP_BANNED(BAN_REASON_SPEED) for teleport cheat");
+        }
     }
 }
 
