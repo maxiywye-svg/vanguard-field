@@ -14,14 +14,14 @@ const TARGET_UNICAST = 1;
 const TARGET_EXCEPT = 2;
 
 function isAllowedOrigin(origin, env) {
-  if (!origin) return false;
+  if (!origin || !origin.startsWith("https://")) return false;
   const allowedList = String(env.ALLOWED_ORIGINS || "https://juego-de-guerra.vercel.app")
     .split(",")
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter((s) => s.startsWith("https://"));
   if (allowedList.includes(origin)) return true;
   if (/^https:\/\/juego-de-guerra(-[a-z0-9-]+)?\.vercel\.app$/i.test(origin)) return true;
-  if (origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:")) return true;
+  if (origin.startsWith("https://localhost:") || origin.startsWith("https://127.0.0.1:")) return true;
   return false;
 }
 
@@ -30,13 +30,14 @@ function getCorsHeaders(request, env) {
   const allowedList = String(env.ALLOWED_ORIGINS || "https://juego-de-guerra.vercel.app")
     .split(",")
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter((s) => s.startsWith("https://"));
   const allowOrigin = isAllowedOrigin(origin, env) ? origin : (allowedList[0] || "https://juego-de-guerra.vercel.app");
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     "Vary": "Origin",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store"
@@ -364,6 +365,14 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const cors = getCorsHeaders(request, env);
+
+    if (url.protocol !== "https:") {
+      if ((request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
+        return new Response("HTTPS/WSS required", { status: 403, headers: cors });
+      }
+      url.protocol = "https:";
+      return Response.redirect(url.toString(), 301);
+    }
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors });

@@ -279,19 +279,18 @@ export class MultiplayerClient {
         this.endpoint = endpoint;
     }
     setEndpoint(url) {
-        const clean = String(url || '').trim().replace(/\/$/, '');
-        this.endpoint = (clean.startsWith('ws://') || clean.startsWith('wss://')) ? clean : '';
+        const clean = String(url || '').trim().replace(/\/$/, '').replace(/^ws:\/\//i, 'wss://');
+        this.endpoint = clean.startsWith('wss://') ? clean : '';
     }
     getHttpBase() {
-        if (!this.endpoint)
+        if (!this.endpoint || !this.endpoint.startsWith('wss://'))
             return '';
         return this.endpoint
             .replace(/^wss:\/\//i, 'https://')
-            .replace(/^ws:\/\//i, 'http://')
             .replace(/\/$/, '');
     }
     isAvailable() {
-        return Boolean(this.endpoint && (this.endpoint.startsWith('ws://') || this.endpoint.startsWith('wss://')));
+        return Boolean(this.endpoint && this.endpoint.startsWith('wss://'));
     }
     async fetchRoomInfo(roomCode) {
         const base = this.getHttpBase();

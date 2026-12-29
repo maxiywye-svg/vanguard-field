@@ -2164,7 +2164,6 @@ export class WeaponSystem {
     const isUrl = typeof texKeyOrUrl === 'string' && (
       texKeyOrUrl.startsWith('assets/') ||
       texKeyOrUrl.startsWith('/') ||
-      texKeyOrUrl.startsWith('http://') ||
       texKeyOrUrl.startsWith('https://')
     );
     const uri = isUrl

@@ -11,8 +11,8 @@ module.exports = function handler(req, res) {
     return;
   }
 
-  const raw = String(process.env.MP_WS_ENDPOINT || '').trim();
-  const valid = raw.startsWith('wss://') || raw.startsWith('ws://');
+  const raw = String(process.env.MP_WS_ENDPOINT || '').trim().replace(/^ws:\/\//i, 'wss://');
+  const valid = raw.startsWith('wss://');
 
   if (!valid) {
     res.status(200).json({ configured: false, endpoint: '' });
