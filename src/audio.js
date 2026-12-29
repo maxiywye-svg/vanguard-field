@@ -168,6 +168,11 @@ export class SoundEngine {
     this._reverbIR = null;
 
     this._lastBotShotMs = 0;
+    this._activeBotShots = 0;
+    this._lastBotStepMs = 0;
+    this._lastBumpMs = 0;
+    this._stepBuf = null;
+    this._bumpBuf = null;
     this._lastShellMs = 0;
     this._lastImpactMs = 0;
     this._stepSide = 0;
@@ -337,6 +342,31 @@ export class SoundEngine {
       for (let i = 0; i < brownLen; i++) rd[i] *= rNorm;
       this.brownBuf = brownBuf;
       this.rumbleBuf = brownBuf;
+
+      // 3b. Pre-baked 1-node tactical boot step buffer (0.075s) & obstacle bump buffer (0.11s)
+      const stepLen = Math.floor(sr * 0.075);
+      const stepBuf = this.ctx.createBuffer(1, stepLen, sr);
+      const sd = stepBuf.getChannelData(0);
+      for (let i = 0; i < stepLen; i++) {
+        const t = i / sr;
+        const env = Math.exp(-t * 48) * Math.min(1, t / 0.004);
+        const thud = Math.sin(2 * Math.PI * (86 - 42 * (t / 0.075)) * t) * 0.62;
+        const grit = (pd[i % pinkLen] || 0) * 0.55;
+        sd[i] = (thud + grit) * env;
+      }
+      this._stepBuf = stepBuf;
+
+      const bumpLen = Math.floor(sr * 0.11);
+      const bumpBuf = this.ctx.createBuffer(1, bumpLen, sr);
+      const bumpData = bumpBuf.getChannelData(0);
+      for (let i = 0; i < bumpLen; i++) {
+        const t = i / sr;
+        const env = Math.exp(-t * 32) * Math.min(1, t / 0.003);
+        const low = Math.sin(2 * Math.PI * (102 - 64 * (t / 0.11)) * t) * 0.72;
+        const body = (rd[i % brownLen] || 0) * 0.55 + (pd[i % pinkLen] || 0) * 0.22;
+        bumpData[i] = (low + body) * env;
+      }
+      this._bumpBuf = bumpBuf;
 
       // 4. Crisp crack transient buffer (0.12s) for supersonic snaps
       const crackLen = Math.floor(sr * 0.12);
@@ -697,7 +727,64 @@ export class SoundEngine {
       import('./audio_packs/escopeta-100-capas.js').catch(() => null)
     ]).then(() => {
       this._packs100Loaded = true;
+      // Stagger-warm each pack once during menu/idle so first bot shot NEVER freezes a frame
+      const warm = (pack, delayMs) => {
+        setTimeout(() => {
+          if (!this.ctx || !pack || (pack.shotBuffers && pack.shotBuffers.length)) return;
+          try { pack.init(this.ctx); } catch (_) {}
+        }, delayMs);
+      };
+      warm(window.Gunshot100Layers, 180);
+      warm(window.Smg100Layers, 440);
+      warm(window.Shotgun100Layers, 720);
     }).catch(() => {});
+  }
+
+  _get100LayerPack(weaponId) {
+    if (typeof window === 'undefined') return null;
+    if (weaponId === 'M8-Breacher') return window.Shotgun100Layers || null;
+    if (weaponId === 'K9-Pulse' || weaponId === 'VKR-Vector' || weaponId === 'G18-Tactical') {
+      return window.Smg100Layers || null;
+    }
+    if (weaponId !== 'SR-90') return window.Gunshot100Layers || null;
+    return null;
+  }
+
+  _play100LayerBotShot(weaponId, sp) {
+    if (!this.ctx || !this.masterGain) return false;
+    const pack = this._get100LayerPack(weaponId);
+    if (!pack || !pack.shotBuffers || !pack.shotBuffers.length) return false;
+    const maxVoices = this._isLowEnd() ? 4 : 6;
+    if (this._activeBotShots >= maxVoices) return true;
+    const vol = Math.max(0.02, Math.min(0.72, sp.vol * 0.78));
+    if (vol <= 0.025) return true;
+    try {
+      const ctx = this.ctx;
+      const bufs = pack.shotBuffers;
+      const idx = Math.floor(Math.random() * bufs.length);
+      const src = ctx.createBufferSource();
+      src.buffer = bufs[idx];
+      src.playbackRate.value = 0.94 + Math.random() * 0.12;
+      const gain = ctx.createGain();
+      gain.gain.value = vol;
+      src.connect(gain);
+      if (this._hasStereoPanner && Math.abs(sp.pan) > 0.06) {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = sp.pan;
+        gain.connect(panner);
+        panner.connect(this.masterGain);
+      } else {
+        gain.connect(this.masterGain);
+      }
+      this._activeBotShots++;
+      src.onended = () => {
+        this._activeBotShots = Math.max(0, this._activeBotShots - 1);
+      };
+      src.start(ctx.currentTime);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   _play100LayerPlayerShot(weaponId, distScale = 1.0) {
@@ -709,7 +796,7 @@ export class SoundEngine {
       if (weaponId === 'M8-Breacher' && window.Shotgun100Layers) {
         const sg = window.Shotgun100Layers;
         sg.init(this.ctx);
-        sg.autoPump = distScale > 0.45;
+        sg.autoPump = true;
         sg.setVolume(vol);
         sg.fireShot();
         return true;
@@ -735,7 +822,8 @@ export class SoundEngine {
   playShot(weaponId = 'VX-47', isBot = false, sourcePos = null) {
     if (this.muted || this.masterVolume <= 0.001) return;
     const nowMs = performance.now();
-    if (isBot && nowMs - this._lastBotShotMs < 48) return;
+    const minBotGap = this._isLowEnd() ? 120 : 90;
+    if (isBot && nowMs - this._lastBotShotMs < minBotGap) return;
     if (isBot) this._lastBotShotMs = nowMs;
     if (!this._ready(true)) return;
 
@@ -744,14 +832,13 @@ export class SoundEngine {
       : (SHOT_PROFILES[weaponId] || SHOT_PROFILES['VX-47']);
 
     const sp = sourcePos ? this._spatialParams(sourcePos, profile.maxDist) : { vol: 1, pan: 0, dist: 0 };
-    if (sp.vol <= 0.015) return;
+    if (sp.vol <= 0.02) return;
 
-    // V8.1: Both player AND bots use the exact same 100-layer weapon audio engine (attenuated by 3D distance for bots)
-    const layerScale = isBot ? Math.min(0.88, sp.vol * 0.82) : 1.0;
-    if (this._play100LayerPlayerShot(weaponId, layerScale)) {
-      if (!isBot) {
-        this._playShellClink(this.ctx.currentTime + (weaponId === 'M8-Breacher' ? 0.44 : 0.30), weaponId === 'M8-Breacher', 0.16);
-      }
+    // Player uses full 100-layer engine; bots play directly from the SAME pre-baked 100-layer buffers using 1 node (zero stutter!)
+    if (isBot) {
+      if (this._play100LayerBotShot(weaponId, sp)) return;
+    } else if (this._play100LayerPlayerShot(weaponId, 1.0)) {
+      this._playShellClink(this.ctx.currentTime + (weaponId === 'M8-Breacher' ? 0.44 : 0.30), weaponId === 'M8-Breacher', 0.16);
       return;
     }
 
@@ -1198,33 +1285,41 @@ export class SoundEngine {
   }
 
   playBotStep(sourcePos, isSprint = false) {
-    if (this.muted || this.masterVolume <= 0.001 || !sourcePos) return;
+    if (this.muted || this.masterVolume <= 0.001 || !sourcePos || !this._stepBuf) return;
     const nowMs = performance.now();
-    if (nowMs - (this._lastBotStepMs || 0) < 95) return;
-    const sp = this._spatialParams(sourcePos, 24);
-    if (sp.vol <= 0.04) return;
+    const minGap = this._isLowEnd() ? 280 : 210;
+    if (nowMs - (this._lastBotStepMs || 0) < minGap) return;
+    const sp = this._spatialParams(sourcePos, 16);
+    if (sp.vol <= 0.08) return;
     if (!this._ready(false)) return;
     this._lastBotStepMs = nowMs;
-    const now = this.ctx.currentTime;
-    const v = sp.vol * (isSprint ? 0.17 : 0.11);
-    const pitch = _randRange(0.9, 1.1);
-    this._toneAt(now, 88 * pitch, 0.075, v * 0.6, 'triangle', 38 * pitch, sp.pan, 0.004);
-    this._noiseBurst(this.pinkBuf || this.noiseBuf, now, 0.07, 'bandpass', _randRange(520, 860) * pitch, 1.1, v * 0.52, sp.pan, 310, 0.005);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this._stepBuf;
+    src.playbackRate.value = 0.90 + Math.random() * 0.22;
+    const g = this.ctx.createGain();
+    g.gain.value = sp.vol * (isSprint ? 0.22 : 0.14);
+    src.connect(g);
+    g.connect(this.masterGain);
+    src.start(this.ctx.currentTime);
   }
 
   playBump(intensity = 0.55, sourcePos = null) {
-    if (this.muted || this.masterVolume <= 0.001) return;
+    if (this.muted || this.masterVolume <= 0.001 || !this._bumpBuf) return;
     const nowMs = performance.now();
-    if (nowMs - (this._lastBumpMs || 0) < 260) return;
+    if (nowMs - (this._lastBumpMs || 0) < 340) return;
     if (!this._ready(false)) return;
     this._lastBumpMs = nowMs;
-    const sp = sourcePos ? this._spatialParams(sourcePos, 18) : { vol: 1, pan: 0 };
-    if (sp.vol <= 0.05) return;
+    const sp = sourcePos ? this._spatialParams(sourcePos, 16) : { vol: 1, pan: 0 };
+    if (sp.vol <= 0.06) return;
     const k = Math.max(0.25, Math.min(1.0, Number(intensity) || 0.55)) * sp.vol;
-    const now = this.ctx.currentTime;
-    this._toneAt(now, _randRange(92, 118), 0.11, 0.22 * k, 'sine', 34, sp.pan, 0.003);
-    this._noiseBurst(this.brownBuf || this.rumbleBuf, now, 0.12, 'lowpass', 320, 1.0, 0.20 * k, sp.pan, 90, 0.003);
-    this._noiseBurst(this.pinkBuf || this.noiseBuf, now + 0.008, 0.08, 'bandpass', 780, 1.4, 0.10 * k, sp.pan, 340, 0.004);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this._bumpBuf;
+    src.playbackRate.value = 0.92 + Math.random() * 0.16;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.28 * k;
+    src.connect(g);
+    g.connect(this.masterGain);
+    src.start(this.ctx.currentTime);
   }
 
   _scheduleNatureAmbience(theme) {

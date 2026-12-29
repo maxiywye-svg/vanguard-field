@@ -2,7 +2,7 @@
 
 **Desarrollado por MaxiDev**
 
-**Versión actual:** `v8.1`  
+**Versión actual:** `v8.1.1`  
 **Jugar en web:** https://juego-de-guerra.vercel.app
 
 ## Descripción
@@ -15,6 +15,20 @@ Vanguard Field es un shooter táctico en primera persona (FPS) en 3D construido 
 - **Arsenal, Cajas de Skins y personalización:** 9 armas tácticas con miras 3D, selector de 2 armas al inicio, **Caja de Skins con ruleta** y sistema de rarezas (**15 Comunes, 8 Raras, 2 Épicas**), granadas con mecánico de "cooking" (fragmentación, humo y Molotov) y controles táctiles/PC configurables (ADS+FIRE, eje invertido, 3 niveles de autoapuntado).
 - **Sistema de cuentas y social 100% Cloudflare:** Registro rápido a pantalla completa con usuario único y contraseña (límite de 2 cuentas), panel de Seguridad con **verificación de correo de recuperación**, cambio de contraseña y códigos de recuperación, lista de amigos, solicitudes, invitaciones a salas, modo espectador y chat en partida.
 - **Arquitectura optimizada:** Física y servidor autoritativo compilados en Rust/WASM, conexiones seguras HTTPS/WSS y recursos cargados de forma modular.
+
+---
+
+## Novedades de la versión v8.1.1
+
+### 1. Eliminación de tirones y optimización profunda de audio y renderizado
+- **Disparos de bots sin congelamientos (100× menos carga):** los packs de audio de 100 capas ahora se precalientan de forma escalonada fuera de combate y los disparos de los bots reproducen los mismos buffers pre-horneados usando un único `AudioBufferSourceNode` con límite de voces simultáneas, eliminando los tirones de 250–600 ms y la saturación del hilo de audio en tiroteos intensos.
+- **Pasos de bots y golpes con buffers pre-generados:** `playBotStep` y `playBump` ahora usan buffers pre-horneados de 1 solo nodo con throttling inteligente.
+- **Sin `backdrop-filter: blur` sobre WebGL y textura de caja 20× más ligera:** se eliminó el blur GPU costoso en pantallas superpuestas, se redujo el banner de la caja de skins de `686 KB` a `33 KB` y se suavizó la cadencia de actualización de sombras en `GraphicsManager`.
+
+### 2. Estética 100% militar con colores fuertes y más íconos SVG (cero neón)
+- **Adiós neón y estética futurista:** se eliminaron todos los brillos cian/púrpura neón del menú, cuentas, seguridad, caja de skins, rarezas y página de verificación de correo.
+- **Paleta militar fuerte y de alto contraste:** verde oliva táctico, latón/oro comandante, carmesí de combate, caqui desierto y placas de acero mate (incluyendo medallas de rareza: Común en verde oliva, Rara en carmesí y Épica en oro).
+- **Más gráficos SVG tácticos:** nuevos emblemas e íconos SVG militares en el menú principal, caja de suministros, botón de jugar con retícula, skins, ajustes, pantalla completa y verificación de correo.
 
 ---
 

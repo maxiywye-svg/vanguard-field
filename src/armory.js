@@ -5,10 +5,10 @@ import { VF_ARMORY_KEY, vfEl } from './utils.js';
 export const SKIN_CRATE_PRICE = 600;
 
 export const RARITY_META = {
-  starter: { id: 'starter', label: 'ESTÁNDAR', color: '#94a3b8', weight: 0, refund: 0 },
-  common:  { id: 'common',  label: 'COMÚN',    color: '#38bdf8', weight: 68, refund: 150 },
-  rare:    { id: 'rare',    label: 'RARA',     color: '#c084fc', weight: 26, refund: 250 },
-  epic:    { id: 'epic',    label: 'ÉPICA',    color: '#f59e0b', weight: 6,  refund: 400 }
+  starter: { id: 'starter', label: 'ESTÁNDAR', color: '#cbb484', weight: 0, refund: 0 },
+  common:  { id: 'common',  label: 'COMÚN',    color: '#95cc5e', weight: 68, refund: 150 },
+  rare:    { id: 'rare',    label: 'RARA',     color: '#f06e5d', weight: 26, refund: 250 },
+  epic:    { id: 'epic',    label: 'ÉPICA',    color: '#f5be3d', weight: 6,  refund: 400 }
 };
 
 // Exact V8.1 rarity assignment for the 25 unlockable skins:

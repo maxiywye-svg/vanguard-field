@@ -1616,19 +1616,19 @@ function escapeHtml(s) {
 const VF_CREST_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" aria-label="Vanguard Field Logo">
   <defs>
     <linearGradient id="vfShield" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="52%" stop-color="#f59e0b"/>
-      <stop offset="100%" stop-color="#fb7185"/>
+      <stop offset="0%" stop-color="#f5be3d"/>
+      <stop offset="55%" stop-color="#d99614"/>
+      <stop offset="100%" stop-color="#c73726"/>
     </linearGradient>
     <linearGradient id="vfInner" x1="14" y1="10" x2="50" y2="54" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#172336"/>
-      <stop offset="100%" stop-color="#0b1220"/>
+      <stop offset="0%" stop-color="#273322"/>
+      <stop offset="100%" stop-color="#141a12"/>
     </linearGradient>
   </defs>
-  <path d="M32 4L56 13.5V31.5C56 46.2 45.8 55.8 32 60C18.2 55.8 8 46.2 8 31.5V13.5L32 4Z" fill="url(#vfInner)" stroke="url(#vfShield)" stroke-width="3"/>
-  <path d="M20 22L28.5 44H35.5L44 22H37.8L32 37.5L26.2 22H20Z" fill="#f8fafc"/>
-  <circle cx="32" cy="18" r="3" fill="#f59e0b"/>
-  <path d="M16 32H22M42 32H48" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M32 4L56 13.5V31.5C56 46.2 45.8 55.8 32 60C18.2 55.8 8 46.2 8 31.5V13.5L32 4Z" fill="url(#vfInner)" stroke="url(#vfShield)" stroke-width="3.2"/>
+  <path d="M20 22L28.5 44H35.5L44 22H37.8L32 37.5L26.2 22H20Z" fill="#f6eedc"/>
+  <polygon points="32,12 34.2,16.5 39,17.1 35.5,20.3 36.4,25 32,22.6 27.6,25 28.5,20.3 25,17.1 29.8,16.5" fill="#f5be3d"/>
+  <path d="M15 32H21M43 32H49" stroke="#78a848" stroke-width="2.4" stroke-linecap="round"/>
 </svg>`;
 
 function renderBrandedEmailHtml(username, verifyUrl) {
@@ -1641,17 +1641,17 @@ function renderBrandedEmailHtml(username, verifyUrl) {
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Verifica tu correo — Vanguard Field</title>
   <style>
-    body{margin:0;padding:0;background:#080d18;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e5edf7;}
+    body{margin:0;padding:0;background:#111610;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f6eedc;}
     .wrap{max-width:560px;margin:0 auto;padding:32px 16px;}
-    .card{background:linear-gradient(160deg,#121c2e 0%,#0b1220 100%);border:1px solid rgba(56,189,248,0.28);border-radius:18px;padding:32px 28px;box-shadow:0 24px 60px rgba(0,0,0,0.5);}
+    .card{background:linear-gradient(160deg,#232e1e 0%,#151b13 100%);border:2px solid #d99614;border-radius:12px;padding:32px 28px;box-shadow:0 22px 50px rgba(0,0,0,0.65);}
     .logo-row{display:flex;align-items:center;gap:14px;margin-bottom:22px;}
-    .brand{font-size:20px;font-weight:900;letter-spacing:0.12em;color:#f8fafc;margin:0;}
-    .sub{font-size:11px;letter-spacing:0.18em;color:#38bdf8;font-weight:700;margin:2px 0 0;}
-    h1{font-size:22px;margin:0 0 12px;color:#ffffff;}
-    p{font-size:14px;line-height:1.65;color:#cbd5e1;margin:0 0 18px;}
-    .cta{display:inline-block;padding:14px 28px;border-radius:12px;background:linear-gradient(90deg,#0284c7,#2563eb,#f59e0b);color:#ffffff!important;text-decoration:none;font-weight:800;letter-spacing:0.08em;font-size:14px;}
-    .note{margin-top:22px;padding-top:16px;border-top:1px solid rgba(148,163,184,0.18);font-size:12px;color:#94a3b8;}
-    .fallback{word-break:break-all;font-size:11px;color:#38bdf8;}
+    .brand{font-size:20px;font-weight:900;letter-spacing:0.12em;color:#f6eedc;margin:0;}
+    .sub{font-size:11px;letter-spacing:0.18em;color:#f5be3d;font-weight:800;margin:2px 0 0;}
+    h1{font-size:22px;margin:0 0 12px;color:#fff5dc;}
+    p{font-size:14px;line-height:1.65;color:#e5d8b8;margin:0 0 18px;}
+    .cta{display:inline-block;padding:14px 28px;border-radius:8px;background:linear-gradient(180deg,#f2b632,#c97710);border:1.5px solid #ffe08a;color:#171209!important;text-decoration:none;font-weight:900;letter-spacing:0.08em;font-size:14px;}
+    .note{margin-top:22px;padding-top:16px;border-top:1px solid rgba(203,180,132,0.24);font-size:12px;color:#cbb484;}
+    .fallback{word-break:break-all;font-size:11px;color:#f5be3d;}
   </style>
 </head>
 <body>
@@ -1661,7 +1661,7 @@ function renderBrandedEmailHtml(username, verifyUrl) {
         ${VF_CREST_SVG}
         <div>
           <div class="brand">VANGUARD FIELD</div>
-          <div class="sub">CENTRO DE SEGURIDAD TÁCTICA</div>
+          <div class="sub">COMANDO DE SEGURIDAD TÁCTICA</div>
         </div>
       </div>
       <h1>Confirma tu correo de recuperación</h1>
@@ -1682,7 +1682,7 @@ function renderVerifyLandingHtml({ ok, title, message, username }) {
   const safeTitle = escapeHtml(title || (ok ? "Correo verificado" : "No se pudo verificar"));
   const safeMsg = escapeHtml(message || "");
   const safeUser = escapeHtml(username || "");
-  const accent = ok ? "#22c55e" : "#f43f5e";
+  const accent = ok ? "#78a848" : "#e3563d";
   const badgeText = ok ? "VERIFICACIÓN COMPLETADA" : "VERIFICACIÓN FALLIDA";
   return `<!DOCTYPE html>
 <html lang="es">
@@ -1692,19 +1692,18 @@ function renderVerifyLandingHtml({ ok, title, message, username }) {
   <title>${safeTitle} — Vanguard Field</title>
   <style>
     *{box-sizing:border-box;margin:0;padding:0;}
-    body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 20% 20%,#16243b 0%,#080d18 65%);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f1f5f9;overflow:hidden;padding:20px;}
-    #vf-bg{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;opacity:0.55;}
-    .card{position:relative;z-index:1;width:100%;max-width:480px;background:rgba(13,20,34,0.92);border:1px solid rgba(56,189,248,0.32);border-radius:20px;padding:34px 28px;text-align:center;box-shadow:0 28px 70px rgba(0,0,0,0.6),0 0 36px rgba(56,189,248,0.12);backdrop-filter:blur(12px);}
-    .logo{display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px;animation:floatLogo 3.4s ease-in-out infinite;}
-    @keyframes floatLogo{0%,100%{transform:translateY(0);}50%{transform:translateY(-6px);}}
-    .brand{font-size:21px;font-weight:900;letter-spacing:0.14em;color:#f8fafc;}
-    .badge{display:inline-block;margin:14px 0 10px;padding:6px 14px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:0.12em;color:${accent};border:1px solid ${accent};background:rgba(255,255,255,0.03);}
-    h1{font-size:24px;font-weight:800;margin-bottom:10px;color:#ffffff;}
-    .user-pill{display:inline-block;margin-bottom:12px;padding:4px 12px;border-radius:8px;background:rgba(56,189,248,0.12);color:#7dd3fc;font-size:13px;font-weight:700;}
-    p{font-size:14px;line-height:1.65;color:#cbd5e1;margin-bottom:24px;}
-    .btn{display:inline-block;width:100%;padding:14px 22px;border-radius:12px;border:none;background:linear-gradient(90deg,#0284c7,#2563eb,#f59e0b);color:#ffffff;font-size:14px;font-weight:800;letter-spacing:0.1em;text-decoration:none;cursor:pointer;transition:transform 0.15s ease,box-shadow 0.15s ease;}
-    .btn:hover{transform:translateY(-2px);box-shadow:0 12px 26px rgba(37,99,235,0.4);}
-    .foot{margin-top:16px;font-size:12px;color:#64748b;}
+    body{min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 20% 20%,#26331f 0%,#111610 68%);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f6eedc;overflow:hidden;padding:20px;}
+    #vf-bg{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none;opacity:0.42;}
+    .card{position:relative;z-index:1;width:100%;max-width:480px;background:#192117;border:2px solid #d99614;border-radius:12px;padding:34px 28px;text-align:center;box-shadow:0 26px 64px rgba(0,0,0,0.72);}
+    .logo{display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px;}
+    .brand{font-size:21px;font-weight:900;letter-spacing:0.14em;color:#f6eedc;}
+    .badge{display:inline-block;margin:14px 0 10px;padding:6px 14px;border-radius:5px;font-size:11px;font-weight:900;letter-spacing:0.12em;color:${accent};border:1.5px solid ${accent};background:rgba(0,0,0,0.28);}
+    h1{font-size:24px;font-weight:800;margin-bottom:10px;color:#fff6dc;}
+    .user-pill{display:inline-block;margin-bottom:12px;padding:4px 12px;border-radius:6px;background:rgba(217,150,20,0.18);border:1px solid #d99614;color:#fae09e;font-size:13px;font-weight:800;}
+    p{font-size:14px;line-height:1.65;color:#e5d8b8;margin-bottom:24px;}
+    .btn{display:inline-block;width:100%;padding:14px 22px;border-radius:8px;border:1.5px solid #ffe08a;background:linear-gradient(180deg,#f2b632,#c97710);color:#171209;font-size:14px;font-weight:900;letter-spacing:0.1em;text-decoration:none;cursor:pointer;}
+    .btn:hover{filter:brightness(1.07);}
+    .foot{margin-top:16px;font-size:12px;color:#a69168;}
   </style>
 </head>
 <body>
@@ -1717,7 +1716,7 @@ function renderVerifyLandingHtml({ ok, title, message, username }) {
     ${safeUser ? `<div class="user-pill">Cuenta: ${safeUser}</div>` : ""}
     <p>${safeMsg}</p>
     <a class="btn" id="vf-return-btn" href="https://juego-de-guerra.vercel.app">VOLVER A VANGUARD FIELD</a>
-    <div class="foot" id="vf-countdown">Seguridad oficial de Vanguard Field V8.1</div>
+    <div class="foot" id="vf-countdown">Seguridad oficial de Vanguard Field V8.1.1</div>
   </main>
   <script>
     (function(){
@@ -1726,8 +1725,8 @@ function renderVerifyLandingHtml({ ok, title, message, username }) {
       var ctx = c.getContext('2d');
       var w = c.width = window.innerWidth, h = c.height = window.innerHeight;
       var pts = [];
-      for (var i = 0; i < 36; i++) {
-        pts.push({ x: Math.random()*w, y: Math.random()*h, vx: (Math.random()-0.5)*0.45, vy: (Math.random()-0.5)*0.45, r: 1.4 + Math.random()*2.2 });
+      for (var i = 0; i < 24; i++) {
+        pts.push({ x: Math.random()*w, y: Math.random()*h, vx: (Math.random()-0.5)*0.35, vy: (Math.random()-0.5)*0.35, r: 1.5 + Math.random()*2 });
       }
       function tick(){
         ctx.clearRect(0,0,w,h);
@@ -2169,7 +2168,7 @@ export default {
           maxPlayersPerRoom: Number(env.MAX_PLAYERS_PER_ROOM || 8),
           maxSpectatorsPerRoom: 8,
           tickRateHz: Number(env.TICK_RATE_HZ || 15),
-          version: "8.1.0"
+          version: "8.1.1"
         },
         { headers }
       );
