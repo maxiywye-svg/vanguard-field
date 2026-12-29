@@ -572,20 +572,20 @@ export class SocialService {
         return { ok: false, message: 'Ese nombre ya está en uso.' };
       }
       const oldLower = (this.user.username || '').toLowerCase();
-      if (oldLower && oldLower !== lower) {
-        await fsMod.deleteDoc(fsMod.doc(this._db, 'usernames', oldLower)).catch(() => {});
-      }
+      await fsMod.setDoc(fsMod.doc(this._db, 'users', this.user.uid), {
+        username,
+        usernameLower: lower,
+        updatedAt: fsMod.serverTimestamp()
+      }, { merge: true });
       await fsMod.setDoc(nameRef, {
         uid: this.user.uid,
         username,
         friendCode: this.user.friendCode,
         updatedAt: fsMod.serverTimestamp()
       });
-      await fsMod.setDoc(fsMod.doc(this._db, 'users', this.user.uid), {
-        username,
-        usernameLower: lower,
-        updatedAt: fsMod.serverTimestamp()
-      }, { merge: true });
+      if (oldLower && oldLower !== lower) {
+        await fsMod.deleteDoc(fsMod.doc(this._db, 'usernames', oldLower)).catch(() => {});
+      }
       await fsMod.setDoc(fsMod.doc(this._db, 'friend_codes', this.user.friendCode), {
         uid: this.user.uid,
         username,
@@ -651,7 +651,7 @@ export class SocialService {
     const isCode = FRIEND_CODE_RE.test(upper);
 
     if (this._firestoreDown) {
-      return { ok: false, message: 'Falta crear la base de datos Firestore en vanguardia-c0230 para añadir amigos.' };
+      return { ok: false, message: 'Servicio de amigos no disponible temporalmente.' };
     }
 
     if (!this.cloudEnabled) {

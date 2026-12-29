@@ -65,6 +65,8 @@ pub struct Player {
     pub deaths: u8,
     pub last_seq: u16,
     pub has_seq: bool,
+    pub last_hit_seq: u16,
+    pub has_hit_seq: bool,
     pub last_move_ms: u32,
     pub last_shot_ms: u32,
     pub last_chat_ms: u32,
@@ -105,6 +107,8 @@ impl Player {
             deaths: 0,
             last_seq: 0,
             has_seq: false,
+            last_hit_seq: 0,
+            has_hit_seq: false,
             last_move_ms: 0,
             last_shot_ms: 0,
             last_chat_ms: 0,
@@ -585,7 +589,9 @@ impl Room {
         p.z = cz;
         p.yaw = st.yaw;
         p.pitch = st.pitch.clamp(-1.55, 1.55);
-        p.weapon_id = st.weapon_id;
+        if st.weapon_id == p.primary_weapon || st.weapon_id == p.secondary_weapon {
+            p.weapon_id = st.weapon_id;
+        }
         p.flags = (st.flags & !FLAG_DOWNED) | FLAG_ALIVE;
         p.last_seq = st.seq;
         p.has_seq = true;
@@ -602,13 +608,35 @@ impl Room {
         if aid >= MAX_PLAYERS || tid >= MAX_PLAYERS || tid == aid {
             return;
         }
-        if self.players[aid].is_spectator || !self.players[aid].alive || self.players[aid].downed {
+        if !self.players[aid].joined || self.players[aid].is_spectator || !self.players[aid].alive || self.players[aid].downed {
             return;
         }
-        if !self.players[tid].active || self.players[tid].is_spectator || !self.players[tid].alive {
+        if !self.players[tid].active || !self.players[tid].joined || self.players[tid].is_spectator || !self.players[tid].alive {
             return;
         }
         if self.mode == MODE_TDM && self.players[aid].team == self.players[tid].team {
+            return;
+        }
+        // Strike enforcement: throttle persistent cheaters/spammers
+        if self.players[aid].strikes >= 40 {
+            out.push_envelope(TARGET_UNICAST, attacker_id, &[OP_ERROR, ERR_RATE_LIMITED]);
+            return;
+        }
+        // Block hit-claim replay with identical sequence number
+        if self.players[aid].has_hit_seq && claim.seq == self.players[aid].last_hit_seq {
+            self.players[aid].strikes = self.players[aid].strikes.saturating_add(1);
+            return;
+        }
+        self.players[aid].last_hit_seq = claim.seq;
+        self.players[aid].has_hit_seq = true;
+
+        // Block weapon spoofing: attacker must own/equip the claimed weapon
+        let owns_weapon = claim.weapon_id == self.players[aid].weapon_id
+            || claim.weapon_id == self.players[aid].primary_weapon
+            || claim.weapon_id == self.players[aid].secondary_weapon;
+        if !owns_weapon {
+            self.players[aid].strikes = self.players[aid].strikes.saturating_add(2);
+            out.push_envelope(TARGET_UNICAST, attacker_id, &[OP_ERROR, ERR_INVALID_ACTION]);
             return;
         }
 
@@ -635,6 +663,7 @@ impl Room {
             since_shot,
             burst_hits,
         ) else {
+            self.players[aid].strikes = self.players[aid].strikes.saturating_add(1);
             return;
         };
 
@@ -734,7 +763,7 @@ impl Room {
 
     fn on_respawn_req(&mut self, pid: u8, now_ms: u32, out: &mut OutWriter<'_>) {
         let idx = pid as usize;
-        if idx >= MAX_PLAYERS || self.players[idx].is_spectator {
+        if idx >= MAX_PLAYERS || !self.players[idx].joined || self.players[idx].is_spectator {
             return;
         }
         // In TDM, allow respawn only while waiting (not mid-round)
@@ -765,7 +794,7 @@ impl Room {
 
     fn on_loadout(&mut self, pid: u8, data: &[u8]) {
         let idx = pid as usize;
-        if idx >= MAX_PLAYERS || self.players[idx].is_spectator {
+        if idx >= MAX_PLAYERS || !self.players[idx].joined || self.players[idx].is_spectator {
             return;
         }
         let Some(lo) = decode_loadout(data) else { return; };
@@ -777,11 +806,15 @@ impl Room {
     }
 
     fn on_chat(&mut self, pid: u8, data: &[u8], now_ms: u32, out: &mut OutWriter<'_>) {
+        let idx = pid as usize;
+        if idx >= MAX_SLOTS || !self.players[idx].joined {
+            return;
+        }
         let Some((msg_len, msg_bytes)) = decode_chat(data) else {
             out.push_envelope(TARGET_UNICAST, pid, &[OP_ERROR, ERR_BAD_PACKET]);
             return;
         };
-        let p = &mut self.players[pid as usize];
+        let p = &mut self.players[idx];
         if p.last_chat_ms != 0 && now_ms.wrapping_sub(p.last_chat_ms) < CHAT_COOLDOWN_MS {
             out.push_envelope(TARGET_UNICAST, pid, &[OP_ERROR, ERR_RATE_LIMITED]);
             return;
@@ -1326,5 +1359,60 @@ mod tests {
         }
         assert!(r.players[p1 as usize].alive);
         assert_eq!(r.phase, PHASE_PLAYING);
+    }
+
+    #[test]
+    fn test_security_weapon_spoof_replay_and_unjoined_blocked() {
+        let mut r = Room::new();
+        r.init(MODE_FFA, 0, 1000);
+        let p0 = r.connect(1000) as u8;
+        let p1 = r.connect(1010) as u8;
+        let mut buf = [0u8; 4096];
+
+        // 1) Unjoined player cannot chat or land hits
+        {
+            let mut ow = OutWriter::new(&mut buf);
+            let mut chat_pkt = vec![OP_CHAT, 4];
+            chat_pkt.extend_from_slice(b"spam");
+            r.handle_message(p0, &chat_pkt, 1020, &mut ow);
+            assert_eq!(ow.pos, 0);
+        }
+        {
+            let mut ow = OutWriter::new(&mut buf);
+            r.handle_message(p0, &mk_hit(p1, 0, true, 2.0, 1), 1030, &mut ow);
+            assert_eq!(ow.pos, 0);
+            assert_eq!(r.players[p1 as usize].hp, 100);
+        }
+
+        // Join p0 with loadout (0=VX-47, 1=M8) and p1
+        {
+            let mut ow = OutWriter::new(&mut buf);
+            r.handle_message(p0, &mk_join(0, 1, b"Alpha"), 1040, &mut ow);
+            r.handle_message(p1, &mk_join(0, 1, b"Bravo"), 1050, &mut ow);
+        }
+        r.players[p1 as usize].x = r.players[p0 as usize].x + 2.0;
+        r.players[p1 as usize].y = r.players[p0 as usize].y;
+        r.players[p1 as usize].z = r.players[p0 as usize].z;
+
+        // 2) Weapon spoofing: claiming SR-90 (weapon 3) when loadout is [0, 1] must be rejected
+        {
+            let mut ow = OutWriter::new(&mut buf);
+            r.handle_message(p0, &mk_hit(p1, 3, true, 2.0, 10), 2000, &mut ow);
+            assert_eq!(r.players[p1 as usize].hp, 100);
+            assert!(r.players[p0 as usize].strikes >= 2);
+        }
+
+        // 3) Valid hit with equipped weapon 0 succeeds, then replaying same seq is blocked
+        {
+            let mut ow = OutWriter::new(&mut buf);
+            r.handle_message(p0, &mk_hit(p1, 0, false, 2.0, 11), 2200, &mut ow);
+            assert!(r.players[p1 as usize].hp < 100);
+        }
+        let hp_after_valid = r.players[p1 as usize].hp;
+        {
+            let mut ow = OutWriter::new(&mut buf);
+            r.handle_message(p0, &mk_hit(p1, 0, false, 2.0, 11), 2500, &mut ow);
+            assert_eq!(r.players[p1 as usize].hp, hp_after_valid);
+        }
     }
 }

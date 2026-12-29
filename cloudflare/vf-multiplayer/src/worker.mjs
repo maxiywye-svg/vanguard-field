@@ -4,11 +4,26 @@ import wasmModule from "./vf_mp_server.wasm";
 const MAX_INCOMING_BYTES = 128;
 const IDLE_ALARM_MS = 120_000;
 const SHORT_ALARM_MS = 3_600;
+const MAX_CONNS_PER_IP = 3;
+const MAX_VIOLATIONS_PER_CONN = 12;
+const OP_ERROR = 0x88;
 const ROOM_CODE_RE = /^[A-Z0-9_-]{2,16}$/;
 
 const TARGET_BROADCAST = 0;
 const TARGET_UNICAST = 1;
 const TARGET_EXCEPT = 2;
+
+function isAllowedOrigin(origin, env) {
+  if (!origin) return false;
+  const allowedList = String(env.ALLOWED_ORIGINS || "https://juego-de-guerra.vercel.app")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (allowedList.includes(origin)) return true;
+  if (/^https:\/\/juego-de-guerra(-[a-z0-9-]+)?\.vercel\.app$/i.test(origin)) return true;
+  if (origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:")) return true;
+  return false;
+}
 
 function getCorsHeaders(request, env) {
   const origin = request.headers.get("Origin") || "";
@@ -16,13 +31,15 @@ function getCorsHeaders(request, env) {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const isLocal = origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:");
-  const allowOrigin = (allowedList.includes(origin) || isLocal) ? origin : allowedList[0] || "*";
+  const allowOrigin = isAllowedOrigin(origin, env) ? origin : (allowedList[0] || "https://juego-de-guerra.vercel.app");
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
-    "Vary": "Origin"
+    "Vary": "Origin",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store"
   };
 }
 
@@ -43,6 +60,7 @@ export class MatchRoom extends DurableObject {
     this.statePtr = 0;
     this.dirty = false;
     this._alarmAtMs = 0;
+    this._violations = new Map();
 
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
@@ -140,7 +158,8 @@ export class MatchRoom extends DurableObject {
   }
 
   _dispatchOut(outLen, senderPid = 255) {
-    if (outLen <= 0) return;
+    if (outLen <= 0) return false;
+    let senderErrored = false;
     const outView = new Uint8Array(this.mem.buffer, this.outPtr, outLen);
     const sockets = this.ctx.getWebSockets();
     let off = 0;
@@ -152,6 +171,10 @@ export class MatchRoom extends DurableObject {
       if (off + payloadLen > outLen) break;
       const frame = outView.slice(off, off + payloadLen);
       off += payloadLen;
+
+      if (targetMode === TARGET_UNICAST && targetPid === senderPid && frame.length >= 2 && frame[0] === OP_ERROR) {
+        senderErrored = true;
+      }
 
       for (const ws of sockets) {
         let att;
@@ -167,6 +190,7 @@ export class MatchRoom extends DurableObject {
         }
       }
     }
+    return senderErrored;
   }
 
   async fetch(request) {
@@ -196,6 +220,27 @@ export class MatchRoom extends DurableObject {
       return new Response("Expected WebSocket Upgrade", { status: 426 });
     }
 
+    // Mitigate Cross-Site WebSocket Hijacking (CSWSH) and unauthorized bot floods
+    const origin = request.headers.get("Origin") || "";
+    if (!isAllowedOrigin(origin, this.env)) {
+      return new Response("Forbidden origin", { status: 403 });
+    }
+
+    // Per-IP connection cap per room (prevents single-IP room-fill DoS)
+    const clientIp = (request.headers.get("CF-Connecting-IP") || "").slice(0, 64);
+    if (clientIp) {
+      let sameIpCount = 0;
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          const att = ws.deserializeAttachment();
+          if (att && att.ip === clientIp) sameIpCount++;
+        } catch { /* ignore */ }
+      }
+      if (sameIpCount >= MAX_CONNS_PER_IP) {
+        return new Response("Too many connections from this IP", { status: 429 });
+      }
+    }
+
     const modeParam = url.searchParams.get("mode") === "ffa" ? 0 : 1;
     const mapParam = Math.max(0, Math.min(10, Number(url.searchParams.get("map") || 0) | 0));
     const isSpectator = url.searchParams.get("spectate") === "1" ? 1 : 0;
@@ -215,7 +260,8 @@ export class MatchRoom extends DurableObject {
 
     // WebSocket Hibernation API: keeps connections alive while DO sleeps between bursts.
     this.ctx.acceptWebSocket(server, [isSpectator ? `s:${pid}` : `p:${pid}`]);
-    server.serializeAttachment({ pid, isSpectator: Boolean(isSpectator), joinedAt: Date.now() });
+    server.serializeAttachment({ pid, isSpectator: Boolean(isSpectator), ip: clientIp, joinedAt: Date.now() });
+    this._violations.delete(pid);
     this.dirty = true;
     this._persistState();
     await this._scheduleNextAlarm();
@@ -249,7 +295,15 @@ export class MatchRoom extends DurableObject {
     const infoBefore = this._getRoomInfo();
     new Uint8Array(this.mem.buffer, this.inPtr, bytes.byteLength).set(bytes);
     const outLen = this.wasm.mp_handle_message(att.pid, bytes.byteLength, now);
-    this._dispatchOut(outLen, att.pid);
+    const hadError = this._dispatchOut(outLen, att.pid);
+    if (hadError) {
+      const v = (this._violations.get(att.pid) || 0) + 1;
+      this._violations.set(att.pid, v);
+      if (v >= MAX_VIOLATIONS_PER_CONN) {
+        await this.webSocketClose(ws, 1008, "Rate limit exceeded");
+        return;
+      }
+    }
 
     // Piggyback throttled 15 Hz snapshot ticks onto incoming traffic (zero polling timers!).
     const tickLen = this.wasm.mp_tick(now);
@@ -267,17 +321,18 @@ export class MatchRoom extends DurableObject {
     }
   }
 
-  async webSocketClose(ws) {
+  async webSocketClose(ws, code = 1000, reason = "Closed") {
     let att = null;
     try { att = ws.deserializeAttachment(); } catch { /* ignore */ }
     const pid = att && typeof att.pid === "number" ? att.pid : -1;
     if (pid >= 0) {
+      this._violations.delete(pid);
       const outLen = this.wasm.mp_player_disconnect(pid, Date.now() >>> 0);
       this._dispatchOut(outLen, pid);
       this.dirty = true;
       this._persistState();
     }
-    try { ws.close(1000, "Closed"); } catch { /* ignore */ }
+    try { ws.close(code, reason); } catch { /* ignore */ }
   }
 
   async webSocketError(ws) {
@@ -291,6 +346,7 @@ export class MatchRoom extends DurableObject {
     if (liveSockets === 0) {
       this.wasm.mp_init_room(1, 0, now);
       this.ctx.storage.sql.exec("DELETE FROM room_meta WHERE id = 1");
+      this._violations.clear();
       this.dirty = false;
     } else {
       const tickLen = this.wasm.mp_tick(now);
@@ -324,7 +380,7 @@ export default {
           maxPlayersPerRoom: Number(env.MAX_PLAYERS_PER_ROOM || 8),
           maxSpectatorsPerRoom: 8,
           tickRateHz: Number(env.TICK_RATE_HZ || 15),
-          version: "7.3.1"
+          version: "7.3.3"
         },
         { headers: cors }
       );
