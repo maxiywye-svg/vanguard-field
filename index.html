@@ -70,7 +70,7 @@
     </svg>
 
     <div class="loading-kicker">OPERACIÓN TÁCTICA · FPS 3D</div>
-    <h1 class="loading-title">VANGUARD FIELD<span class="ver-badge">V8</span></h1>
+    <h1 class="loading-title">VANGUARD FIELD<span class="ver-badge">V8.1</span></h1>
 
     <div id="loading-studio-logo" class="studio-logo studio-logo-loading">
       <svg class="studio-crest" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -94,7 +94,7 @@
 </section>
 
 <!-- ===================================================================
-     MAIN MENU (JUGAR + CARTEL NANO BANANA DE SKINS LADO A LADO)
+     MAIN MENU (CAJA DE SKINS NANO BANANA A LA IZQUIERDA + MENÚ CENTRAL)
      =================================================================== -->
 <main id="menu-screen" class="screen-overlay" hidden aria-label="Menú principal">
   <button id="btn-friends-corner" type="button" class="friends-corner-btn" aria-label="Amigos y cuenta" title="Amigos y cuenta">
@@ -104,6 +104,15 @@
     </svg>
     <span id="friends-corner-badge" class="friends-badge" hidden>0</span>
   </button>
+
+  <aside class="crate-side-widget" aria-label="Caja de Skins">
+    <div class="crate-side-visual">
+      <img src="./assets/skin_crate_banner.jpg" alt="Caja de Skins Táctica" loading="eager" />
+      <span class="crate-side-tag">CAJA SKINS</span>
+    </div>
+    <button id="btn-open-crate" type="button" class="btn btn-primary crate-side-btn">ENTRAR</button>
+  </aside>
+
   <div class="panel-card menu-card">
     <div class="wallet-strip">
       <div class="wallet-chip" aria-label="Monedas disponibles">
@@ -117,7 +126,7 @@
       <span id="menu-skin-chip" class="skin-equipped-chip">SKIN: Estándar Militar</span>
     </div>
 
-    <div class="menu-eyebrow">V8 · PC Y MÓVIL · 11 MAPAS · CLOUDFLARE</div>
+    <div class="menu-eyebrow">V8.1 · PC Y MÓVIL · 11 MAPAS · CLOUDFLARE</div>
     <h1 class="game-title">VANGUARD FIELD</h1>
     <p class="menu-subtitle">11 mapas tácticos · Física Rust WASM · Multijugador Online</p>
 
@@ -129,9 +138,9 @@
       <button id="btn-open-skins" type="button" class="skins-banner-btn" aria-label="Abrir armería de skins">
         <img id="menu-skins-banner-img" alt="Cartel de armería de skins" src="" />
         <div class="skins-banner-overlay">
-          <span class="skins-banner-kicker">PRUEBA · DESBLOQUEADAS</span>
+          <span class="skins-banner-kicker">TU COLECCIÓN</span>
           <span class="skins-banner-title">SKINS</span>
-          <span class="skins-banner-sub">ARMERÍA 3D · SKINS Y GRANADAS</span>
+          <span class="skins-banner-sub">EQUIPAR SKINS · MIRAS · GRANADAS</span>
         </div>
       </button>
     </div>
@@ -460,7 +469,10 @@
       <div id="security-email-status" class="security-hint">Sin correo vinculado todavía.</div>
       <div class="social-input-row" style="margin-top:6px;">
         <input id="security-email-input" type="email" class="social-input" maxlength="96" placeholder="tu@correo.com" autocomplete="email" />
-        <button id="btn-security-save-email" type="button" class="btn btn-sm btn-primary">GUARDAR</button>
+        <button id="btn-security-save-email" type="button" class="btn btn-sm btn-primary">ENVIAR ENLACE</button>
+      </div>
+      <div id="security-email-verify-row" class="btn-row" style="margin-top:8px;" hidden>
+        <button id="btn-security-check-email" type="button" class="btn btn-sm btn-primary">YA VERIFIQUÉ MI CORREO</button>
       </div>
     </div>
 
@@ -485,6 +497,62 @@
         <div id="security-codes-grid" class="security-codes-grid"></div>
         <button id="btn-security-copy-codes" type="button" class="btn btn-sm btn-primary" style="width:100%;margin-top:8px;">COPIAR CÓDIGOS</button>
       </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===================================================================
+     CAJA DE SKINS NANO BANANA (RULETA DE RAREZAS · 600 MONEDAS)
+     =================================================================== -->
+<section id="crate-screen" class="screen-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="crate-title">
+  <div class="panel-card crate-card">
+    <div class="social-header">
+      <div>
+        <div class="menu-eyebrow" style="margin:0;">SUMINISTRO TÁCTICO · V8.1</div>
+        <h2 id="crate-title" class="panel-title" style="margin:2px 0 0;">CAJA DE SKINS</h2>
+      </div>
+      <div class="btn-row-wrap">
+        <div class="wallet-chip" style="padding:5px 10px;">
+          <svg class="coin-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5" fill="#dfa02c" stroke="#f8d483" stroke-width="2" />
+            <polygon points="12,6.5 16.5,12 12,17.5 7.5,12" fill="#232a20" />
+          </svg>
+          <span id="crate-coins-val">200</span>
+        </div>
+        <button id="btn-close-crate" type="button" class="btn btn-sm btn-ghost">VOLVER</button>
+      </div>
+    </div>
+
+    <div class="crate-hero-row">
+      <img src="./assets/skin_crate_banner.jpg" alt="Caja de Skins Nano Banana" class="crate-hero-img" />
+      <div class="crate-hero-meta">
+        <div class="crate-odds-pills">
+          <span class="rarity-pill is-common">15 COMUNES · 68%</span>
+          <span class="rarity-pill is-rare">8 RARAS · 26%</span>
+          <span class="rarity-pill is-epic">2 ÉPICAS · 6%</span>
+        </div>
+        <p class="crate-hero-desc">Abre una caja para girar la ruleta y desbloquear una skin exclusiva para tus armas.</p>
+        <button id="btn-crate-spin" type="button" class="btn btn-primary crate-buy-btn">COMPRAR Y ABRIR CAJA · 600 MONEDAS</button>
+      </div>
+    </div>
+
+    <div id="crate-feedback" class="social-feedback" hidden aria-live="polite"></div>
+
+    <div class="crate-roulette-wrap">
+      <div class="crate-needle" aria-hidden="true"></div>
+      <div id="crate-roulette-viewport" class="crate-roulette-viewport">
+        <div id="crate-roulette-track" class="crate-roulette-track"></div>
+      </div>
+    </div>
+
+    <div id="crate-result-box" class="crate-result-box" hidden>
+      <div id="crate-result-thumb" class="crate-result-thumb"></div>
+      <div class="crate-result-info">
+        <span id="crate-result-rarity" class="rarity-pill is-common">COMÚN</span>
+        <div id="crate-result-name" class="crate-result-name">Skin Obtenida</div>
+        <div id="crate-result-sub" class="crate-result-sub">¡Añadida a tu colección de Skins!</div>
+      </div>
+      <button id="btn-crate-equip-won" type="button" class="btn btn-sm btn-primary">EQUIPAR</button>
     </div>
   </div>
 </section>

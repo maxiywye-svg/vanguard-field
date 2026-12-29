@@ -464,7 +464,7 @@ export class SocialService {
     return { ok: false, message: (res && res.message) || 'Usuario o contraseña incorrectos.' };
   }
 
-  // Security: add or update recovery email (optionally verified)
+  // Security: add or update recovery email + trigger real verification email
   async setRecoveryEmail(emailRaw) {
     if (!this.user || !this._cfSession) return { ok: false, message: 'Inicia sesión primero.' };
     const email = String(emailRaw || '').trim().toLowerCase();
@@ -482,11 +482,122 @@ export class SocialService {
         this._cfSession.crown = Boolean(res.crown);
         this._saveSessionToken(res.cfToken);
       }
+      let emailDelivered = Boolean(res.emailSent);
+      if (!this.user.emailVerified && !emailDelivered) {
+        // Fallback real email delivery via Firebase Auth pointing to our branded HTML/CSS/JS verification page
+        try {
+          const fbReady = await this._ensureLazyFirebaseAuth();
+          if (fbReady && this._auth && this._fb && this._fb.authMod) {
+            const cfBase = await this._getCfBase();
+            const actionCfg = cfBase ? { url: `${cfBase}/auth/verify-email?verified=1` } : undefined;
+            const curFb = this._auth.currentUser;
+            if (curFb && String(curFb.email || '').toLowerCase() === email) {
+              if (curFb.emailVerified) {
+                const idToken = await curFb.getIdToken(true);
+                const confirmRes = await this._cfFetch('/auth/security/email', 'POST', { email, firebaseIdToken: idToken });
+                if (confirmRes && confirmRes.ok && confirmRes.emailVerified) {
+                  this.user.emailVerified = true;
+                  if (confirmRes.cfToken) {
+                    this._cfSession.cfToken = confirmRes.cfToken;
+                    this._cfSession.sandbox = Boolean(confirmRes.sandbox);
+                    this._cfSession.crown = Boolean(confirmRes.crown);
+                    this._saveSessionToken(confirmRes.cfToken);
+                  }
+                  emailDelivered = true;
+                }
+              } else {
+                await this._fb.authMod.sendEmailVerification(curFb, actionCfg);
+                emailDelivered = true;
+              }
+            } else {
+              const randBytes = new Uint8Array(18);
+              crypto.getRandomValues(randBytes);
+              const randPass = 'Vf!' + Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+              try {
+                const cred = await this._fb.authMod.createUserWithEmailAndPassword(this._auth, email, randPass);
+                if (cred && cred.user) {
+                  await this._fb.authMod.sendEmailVerification(cred.user, actionCfg);
+                  emailDelivered = true;
+                }
+              } catch (fbErr) {
+                const code = fbErr && fbErr.code ? String(fbErr.code) : '';
+                if (code === 'auth/email-already-in-use' && this._fb.authMod.sendPasswordResetEmail) {
+                  // Send official verification/ownership email even if email already existed in legacy Firebase Auth
+                  await this._fb.authMod.sendPasswordResetEmail(this._auth, email, actionCfg).catch(() => {});
+                  emailDelivered = true;
+                }
+              }
+            }
+          }
+        } catch { /* non-fatal */ }
+      }
       this._upsertSavedAccount(this.user);
       this._emit();
-      return { ok: true, message: res.message || 'Correo de recuperación guardado.' };
+      if (this.user.emailVerified) {
+        return { ok: true, emailVerified: true, message: 'Correo de recuperación verificado y guardado.' };
+      }
+      return {
+        ok: true,
+        emailVerified: false,
+        pendingVerification: true,
+        message: emailDelivered
+          ? 'Te enviamos un correo de verificación. Revisa tu bandeja de entrada (o Spam) y luego pulsa "Ya verifiqué mi correo".'
+          : 'Correo guardado como pendiente. Abre el enlace de verificación cuando llegue y pulsa "Ya verifiqué mi correo".'
+      };
     }
     return { ok: false, message: (res && res.message) || 'No se pudo guardar el correo.' };
+  }
+
+  // Security: check whether recovery email verification link was clicked
+  async checkRecoveryEmailVerified() {
+    if (!this.user || !this._cfSession) return { ok: false, message: 'Inicia sesión primero.' };
+    // 1. Check Cloudflare directly (works when verified via /auth/verify-email?token=...)
+    const me = await this._cfFetch('/auth/me', 'GET');
+    if (me && me.ok && me.emailVerified) {
+      this.user.recoveryEmail = me.recoveryEmail || this.user.recoveryEmail;
+      this.user.emailVerified = true;
+      if (me.cfToken) {
+        this._cfSession.cfToken = me.cfToken;
+        this._cfSession.sandbox = Boolean(me.sandbox);
+        this._cfSession.crown = Boolean(me.crown);
+        this._saveSessionToken(me.cfToken);
+      }
+      this._upsertSavedAccount(this.user);
+      this._emit();
+      return { ok: true, verified: true, message: '¡Correo de recuperación verificado correctamente!' };
+    }
+    // 2. Check Firebase Auth verification fallback and sync cryptographically to Cloudflare
+    try {
+      const fbReady = await this._ensureLazyFirebaseAuth();
+      if (fbReady && this._auth && this._auth.currentUser) {
+        await this._auth.currentUser.reload();
+        if (this._auth.currentUser.emailVerified) {
+          const idToken = await this._auth.currentUser.getIdToken(true);
+          const confirmRes = await this._cfFetch('/auth/security/email', 'POST', {
+            email: this._auth.currentUser.email || this.user.recoveryEmail || '',
+            firebaseIdToken: idToken
+          });
+          if (confirmRes && confirmRes.ok && confirmRes.emailVerified) {
+            this.user.recoveryEmail = confirmRes.recoveryEmail || this.user.recoveryEmail;
+            this.user.emailVerified = true;
+            if (confirmRes.cfToken) {
+              this._cfSession.cfToken = confirmRes.cfToken;
+              this._cfSession.sandbox = Boolean(confirmRes.sandbox);
+              this._cfSession.crown = Boolean(confirmRes.crown);
+              this._saveSessionToken(confirmRes.cfToken);
+            }
+            this._upsertSavedAccount(this.user);
+            this._emit();
+            return { ok: true, verified: true, message: '¡Correo de recuperación verificado correctamente!' };
+          }
+        }
+      }
+    } catch { /* non-fatal */ }
+    return {
+      ok: false,
+      verified: false,
+      message: 'Aún no detectamos la verificación. Abre el enlace enviado a tu correo y vuelve a intentar.'
+    };
   }
 
   // Security: change password while logged in

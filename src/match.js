@@ -255,21 +255,12 @@ export class MatchManager {
     if (isGrenade) this.grenadeKills += 1;
     if (this.mode !== 'tdm') this.scoreBlue += 1;
 
-    const isAdmin = this.mode === 'admin';
-    const reward = isAdmin ? 0 : (isHead ? 75 : 50);
-    if (reward > 0) {
-      this.coinsEarned += reward;
-      if (this.game.armory) this.game.armory.addCoins(reward);
-    }
-
     if (this.game.hud) {
       this.game.hud.showHitmarker('kill');
       this.game.hud.pushKillFeed('Tú', victimName, weaponName, isHead);
       this.game.hud.showKillstreakBanner(this.streak);
-      if (reward > 0) {
-        this.game.hud.showToast(`+${reward} MONEDAS${isHead ? ' (HEADSHOT)' : ''}`, false, 1.5);
-      } else {
-        this.game.hud.showToast(`BAJA PRÁCTICA${isHead ? ' (HEADSHOT)' : ''}`, false, 1.2);
+      if (isHead) {
+        this.game.hud.showToast('HEADSHOT', false, 1.1);
       }
     }
 
@@ -292,8 +283,6 @@ export class MatchManager {
     if (this.mode !== 'tdm' || this.state !== 'playing') return;
     if (blueWon) {
       this.scoreBlue += 1;
-      this.coinsEarned += 100;
-      if (this.game.armory) this.game.armory.addCoins(100);
     } else {
       this.scoreRed += 1;
     }
@@ -306,7 +295,7 @@ export class MatchManager {
       rb.classList.toggle('is-win', blueWon);
       rb.classList.toggle('is-loss', !blueWon);
       rt.textContent = blueWon ? 'RONDA GANADA · AZUL' : 'RONDA PERDIDA · ROJO';
-      rs.textContent = `${this.scoreBlue} - ${this.scoreRed} · PRIMERO A ${this.maxRoundsToWin}${blueWon ? ' (+100)' : ''}`;
+      rs.textContent = `${this.scoreBlue} - ${this.scoreRed} · PRIMERO A ${this.maxRoundsToWin}`;
       rb.hidden = false;
     }
   }
@@ -476,6 +465,16 @@ export class MatchManager {
     }
     if (this.game.ui && this.game.ui.setTouchGameplayVisible) this.game.ui.setTouchGameplayVisible(false);
 
+    if (won && this.mode !== 'admin') {
+      const diffKey = String(this.difficulty || 'normal').toLowerCase();
+      const winReward = diffKey === 'extreme' ? 150
+        : (diffKey === 'hard' ? 75 : (diffKey === 'normal' ? 38 : 19));
+      this.coinsEarned = winReward;
+      if (this.game.armory) this.game.armory.addCoins(winReward);
+    } else {
+      this.coinsEarned = 0;
+    }
+
     if (this.game.ui) {
       this.game.ui.showGameOver({
         won,
@@ -489,7 +488,7 @@ export class MatchManager {
 
     const syncEl = vfEl('go-sync-status');
     const total = this.game.armory ? this.game.armory.coins : this.coinsEarned;
-    if (syncEl) syncEl.textContent = `+${this.coinsEarned} MONEDAS GANADAS · TOTAL: ${total}`;
+    if (syncEl) syncEl.textContent = `+${this.coinsEarned} MONEDAS · TOTAL: ${total}`;
   }
 }
 

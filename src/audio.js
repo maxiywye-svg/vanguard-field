@@ -700,15 +700,16 @@ export class SoundEngine {
     }).catch(() => {});
   }
 
-  _play100LayerPlayerShot(weaponId) {
+  _play100LayerPlayerShot(weaponId, distScale = 1.0) {
     if (typeof window === 'undefined' || !this.ctx) return false;
     this._ensure100LayerPacks();
-    const vol = Math.max(0.05, Math.min(1.0, (this.masterVolume || 0.8) * 0.92));
+    const vol = Math.max(0.03, Math.min(1.0, (this.masterVolume || 0.8) * 0.92 * distScale));
+    if (vol <= 0.032) return true;
     try {
       if (weaponId === 'M8-Breacher' && window.Shotgun100Layers) {
         const sg = window.Shotgun100Layers;
         sg.init(this.ctx);
-        sg.autoPump = true;
+        sg.autoPump = distScale > 0.45;
         sg.setVolume(vol);
         sg.fireShot();
         return true;
@@ -734,14 +735,9 @@ export class SoundEngine {
   playShot(weaponId = 'VX-47', isBot = false, sourcePos = null) {
     if (this.muted || this.masterVolume <= 0.001) return;
     const nowMs = performance.now();
-    if (isBot && nowMs - this._lastBotShotMs < 42) return;
+    if (isBot && nowMs - this._lastBotShotMs < 48) return;
     if (isBot) this._lastBotShotMs = nowMs;
     if (!this._ready(true)) return;
-
-    if (!isBot && this._play100LayerPlayerShot(weaponId)) {
-      this._playShellClink(this.ctx.currentTime + (weaponId === 'M8-Breacher' ? 0.44 : 0.30), weaponId === 'M8-Breacher', 0.16);
-      return;
-    }
 
     const profile = weaponId === 'MK-18'
       ? MK18_PROFILE
@@ -749,6 +745,15 @@ export class SoundEngine {
 
     const sp = sourcePos ? this._spatialParams(sourcePos, profile.maxDist) : { vol: 1, pan: 0, dist: 0 };
     if (sp.vol <= 0.015) return;
+
+    // V8.1: Both player AND bots use the exact same 100-layer weapon audio engine (attenuated by 3D distance for bots)
+    const layerScale = isBot ? Math.min(0.88, sp.vol * 0.82) : 1.0;
+    if (this._play100LayerPlayerShot(weaponId, layerScale)) {
+      if (!isBot) {
+        this._playShellClink(this.ctx.currentTime + (weaponId === 'M8-Breacher' ? 0.44 : 0.30), weaponId === 'M8-Breacher', 0.16);
+      }
+      return;
+    }
 
     const now = this.ctx.currentTime;
     const dist = sp.dist || 0;
@@ -1192,12 +1197,77 @@ export class SoundEngine {
     return this._windIntensity;
   }
 
+  playBotStep(sourcePos, isSprint = false) {
+    if (this.muted || this.masterVolume <= 0.001 || !sourcePos) return;
+    const nowMs = performance.now();
+    if (nowMs - (this._lastBotStepMs || 0) < 95) return;
+    const sp = this._spatialParams(sourcePos, 24);
+    if (sp.vol <= 0.04) return;
+    if (!this._ready(false)) return;
+    this._lastBotStepMs = nowMs;
+    const now = this.ctx.currentTime;
+    const v = sp.vol * (isSprint ? 0.17 : 0.11);
+    const pitch = _randRange(0.9, 1.1);
+    this._toneAt(now, 88 * pitch, 0.075, v * 0.6, 'triangle', 38 * pitch, sp.pan, 0.004);
+    this._noiseBurst(this.pinkBuf || this.noiseBuf, now, 0.07, 'bandpass', _randRange(520, 860) * pitch, 1.1, v * 0.52, sp.pan, 310, 0.005);
+  }
+
+  playBump(intensity = 0.55, sourcePos = null) {
+    if (this.muted || this.masterVolume <= 0.001) return;
+    const nowMs = performance.now();
+    if (nowMs - (this._lastBumpMs || 0) < 260) return;
+    if (!this._ready(false)) return;
+    this._lastBumpMs = nowMs;
+    const sp = sourcePos ? this._spatialParams(sourcePos, 18) : { vol: 1, pan: 0 };
+    if (sp.vol <= 0.05) return;
+    const k = Math.max(0.25, Math.min(1.0, Number(intensity) || 0.55)) * sp.vol;
+    const now = this.ctx.currentTime;
+    this._toneAt(now, _randRange(92, 118), 0.11, 0.22 * k, 'sine', 34, sp.pan, 0.003);
+    this._noiseBurst(this.brownBuf || this.rumbleBuf, now, 0.12, 'lowpass', 320, 1.0, 0.20 * k, sp.pan, 90, 0.003);
+    this._noiseBurst(this.pinkBuf || this.noiseBuf, now + 0.008, 0.08, 'bandpass', 780, 1.4, 0.10 * k, sp.pan, 340, 0.004);
+  }
+
+  _scheduleNatureAmbience(theme) {
+    this._stopNatureAmbience();
+    this._natureTheme = theme || 'desert';
+    const nextTick = () => {
+      if (!this._windRunning) return;
+      if (!this.muted && this.masterVolume > 0.01 && this._ready(false)) {
+        const now = this.ctx.currentTime;
+        const pan = _randRange(-0.75, 0.75);
+        const t = this._natureTheme;
+        if (t === 'jungle' || t === 'noon' || t === 'neon') {
+          // Soft distant outdoor bird call (2-3 gentle sine chirps)
+          const f0 = t === 'noon' ? _randRange(1850, 2350) : _randRange(2400, 3400);
+          this._toneAt(now, f0, 0.085, 0.022, 'sine', f0 * 1.18, pan, 0.012);
+          this._toneAt(now + 0.12, f0 * 1.12, 0.095, 0.020, 'sine', f0 * 0.92, pan, 0.014);
+        } else {
+          // Natural breeze gust / distant foliage & sand rustle
+          const freq = t === 'arctic' ? _randRange(680, 1150) : _randRange(420, 780);
+          this._noiseBurst(this.pinkBuf || this.noiseBuf, now, _randRange(0.9, 1.6), 'bandpass', freq, 2.4, 0.028, pan, freq * 0.65, 0.25);
+        }
+      }
+      this._natureTimer = setTimeout(nextTick, 4200 + Math.random() * 5200);
+    };
+    this._natureTimer = setTimeout(nextTick, 2400 + Math.random() * 2500);
+  }
+
+  _stopNatureAmbience() {
+    if (this._natureTimer) {
+      clearTimeout(this._natureTimer);
+      this._natureTimer = null;
+    }
+  }
+
   setWindForMap(theme = 'desert') {
     const intensity = WIND_THEME_INTENSITY[theme] !== undefined ? WIND_THEME_INTENSITY[theme] : 0.26;
-    return this.startWind(intensity);
+    const started = this.startWind(intensity);
+    if (started) this._scheduleNatureAmbience(theme);
+    return started;
   }
 
   stopWind() {
+    this._stopNatureAmbience();
     if (!this._windRunning || !this._windNodes) {
       this._windRunning = false;
       return;

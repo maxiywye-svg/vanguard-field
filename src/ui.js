@@ -28,6 +28,7 @@ export class SettingsAndMenuUI {
     this._loadTouchLayout();
     this._bindMenu();
     this._bindArmory();
+    this._bindSkinCrate();
     this._bindLoadoutPicker();
     this._bindFullscreen();
     this._bindMatchConfig();
@@ -152,7 +153,7 @@ export class SettingsAndMenuUI {
       'loading-screen', 'menu-screen', 'skins-screen', 'loadout-screen',
       'match-config-screen', 'settings-screen', 'pause-screen', 'gameover-screen',
       'mp-lobby-screen', 'mp-waiting-screen', 'mp-ban-screen', 'social-screen',
-      'auth-fullscreen-screen', 'security-screen'
+      'auth-fullscreen-screen', 'security-screen', 'crate-screen'
     ];
     for (const id of ids) {
       const el = vfEl(id);
@@ -646,44 +647,20 @@ export class SettingsAndMenuUI {
     const grid = vfEl('armory-skins-grid');
     if (!grid || !this.game.armory) return;
     vfClearChildren(grid);
-    const cat = this.game.armory.getCatalog();
+    const owned = this.game.armory.getOwnedSkins
+      ? this.game.armory.getOwnedSkins()
+      : this.game.armory.getCatalog().filter((s) => this.game.armory.isUnlocked(s.id));
     const tabBtn = vfEl('btn-armory-tab-skins');
-    if (tabBtn) tabBtn.textContent = `SKINS (${cat.length})`;
+    if (tabBtn) tabBtn.textContent = `SKINS (${owned.length})`;
     const equipped = this.game.armory.equippedSkin;
     const texSrc = (typeof NANO_BANANA_TEXTURES !== 'undefined') ? NANO_BANANA_TEXTURES : {};
 
-    const makeLockSvg = () => {
-      const ns = 'http://www.w3.org/2000/svg';
-      const svg = document.createElementNS(ns, 'svg');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('width', '12');
-      svg.setAttribute('height', '12');
-      svg.setAttribute('aria-hidden', 'true');
-      const rect = document.createElementNS(ns, 'rect');
-      rect.setAttribute('x', '5');
-      rect.setAttribute('y', '11');
-      rect.setAttribute('width', '14');
-      rect.setAttribute('height', '10');
-      rect.setAttribute('rx', '2');
-      rect.setAttribute('fill', 'none');
-      rect.setAttribute('stroke', 'currentColor');
-      rect.setAttribute('stroke-width', '2.2');
-      const path = document.createElementNS(ns, 'path');
-      path.setAttribute('d', 'M8 11V8a4 4 0 0 1 8 0v3');
-      path.setAttribute('fill', 'none');
-      path.setAttribute('stroke', 'currentColor');
-      path.setAttribute('stroke-width', '2.2');
-      path.setAttribute('stroke-linecap', 'round');
-      svg.append(rect, path);
-      return svg;
-    };
-
-    for (const sk of cat) {
+    for (const sk of owned) {
       const isEq = sk.id === equipped;
-      const unlocked = this.game.armory.isUnlocked(sk.id);
+      const rMeta = sk.rarityMeta || { id: 'common', label: 'COMÚN', color: '#38bdf8' };
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'skin-card' + (isEq ? ' is-equipped' : '') + (!unlocked ? ' is-locked' : '');
+      card.className = `skin-card rarity-${rMeta.id}` + (isEq ? ' is-equipped' : '');
       card.dataset.skinId = sk.id;
 
       const thumb = document.createElement('div');
@@ -694,12 +671,6 @@ export class SettingsAndMenuUI {
       } else {
         thumb.style.background = 'linear-gradient(135deg, #32393e 0%, #525d44 52%, #b9a47c 100%)';
       }
-      if (!unlocked) {
-        const lockWrap = document.createElement('span');
-        lockWrap.className = 'skin-lock-icon';
-        lockWrap.appendChild(makeLockSvg());
-        thumb.appendChild(lockWrap);
-      }
 
       const nameEl = document.createElement('div');
       nameEl.className = 'skin-card-name';
@@ -707,34 +678,184 @@ export class SettingsAndMenuUI {
 
       const meta = document.createElement('div');
       meta.className = 'skin-card-meta';
-      const priceEl = document.createElement('span');
-      priceEl.textContent = sk.price > 0 ? `${sk.price} MC` : 'GRATIS';
-      const tagEl = document.createElement('span');
-      tagEl.textContent = sk.price > 0 && sk.testFree ? 'PRUEBA' : (unlocked ? 'LISTA' : 'BLOQ.');
-      meta.append(priceEl, tagEl);
+      const rarEl = document.createElement('span');
+      rarEl.className = `skin-rarity-tag is-${rMeta.id}`;
+      rarEl.textContent = rMeta.label;
+      meta.appendChild(rarEl);
 
       const st = document.createElement('div');
       st.className = 'skin-card-state';
-      st.textContent = isEq ? 'EQUIPADA' : (unlocked ? 'EQUIPAR' : `COMPRAR ${sk.price}`);
+      st.textContent = isEq ? 'EQUIPADA' : 'EQUIPAR';
 
       card.append(thumb, nameEl, meta, st);
       card.addEventListener('click', () => {
-        const wasUnlocked = this.game.armory.isUnlocked(sk.id);
         if (this.game.armory.equipSkin(sk.id)) {
           this._renderArmorySkins();
           if (this.game.hud && this.game.hud.showToast) {
-            this.game.hud.showToast(
-              wasUnlocked ? `Skin equipada: ${sk.name}` : `Skin comprada y equipada: ${sk.name}`,
-              false,
-              2.0
-            );
+            this.game.hud.showToast(`Skin equipada: ${sk.name}`, false, 1.8);
           }
-        } else if (this.game.hud && this.game.hud.showToast) {
-          this.game.hud.showToast(`Monedas insuficientes (${sk.price} MC)`, true, 2.2);
         }
       });
       grid.appendChild(card);
     }
+  }
+
+  _bindSkinCrate() {
+    if (this._crateBound) return;
+    this._crateBound = true;
+    const on = (id, fn) => { const el = vfEl(id); if (el) el.addEventListener('click', fn); };
+    this._crateSpinning = false;
+    this._lastWonSkinId = '';
+
+    const showCrateFeedback = (msg, isErr = false) => {
+      const el = vfEl('crate-feedback');
+      if (!el) return;
+      el.textContent = String(msg || '');
+      el.classList.toggle('is-error', Boolean(isErr));
+      el.hidden = !msg;
+    };
+
+    const populateIdleTrack = () => {
+      const track = vfEl('crate-roulette-track');
+      if (!track || !this.game.armory) return;
+      const pool = this.game.armory.getCratePool();
+      const texSrc = (typeof NANO_BANANA_TEXTURES !== 'undefined') ? NANO_BANANA_TEXTURES : {};
+      vfClearChildren(track);
+      track.style.transition = 'none';
+      track.style.transform = 'translateX(0px)';
+      for (let i = 0; i < Math.min(14, pool.length); i++) {
+        track.appendChild(this._makeCrateTile(pool[i], texSrc));
+      }
+    };
+
+    on('btn-open-crate', () => {
+      if (this.game.armory) this.game.armory.syncUI();
+      showCrateFeedback('');
+      const resBox = vfEl('crate-result-box');
+      if (resBox) resBox.hidden = true;
+      populateIdleTrack();
+      this.showScreen('crate-screen');
+    });
+
+    on('btn-close-crate', () => {
+      if (this._crateSpinning) return;
+      this.showScreen('menu-screen');
+    });
+
+    on('btn-crate-equip-won', () => {
+      if (!this._lastWonSkinId || !this.game.armory) return;
+      if (this.game.armory.equipSkin(this._lastWonSkinId)) {
+        const meta = this.game.armory.getSkinMeta(this._lastWonSkinId);
+        showCrateFeedback(`¡Skin equipada: ${meta.name}!`, false);
+      }
+    });
+
+    on('btn-crate-spin', () => {
+      if (this._crateSpinning || !this.game.armory) return;
+      const res = this.game.armory.openSkinCrate();
+      if (!res.ok) {
+        showCrateFeedback(res.message || 'Monedas insuficientes.', true);
+        return;
+      }
+      showCrateFeedback('');
+      this._runCrateRoulette(res);
+    });
+  }
+
+  _makeCrateTile(sk, texSrc) {
+    const rMeta = sk.rarityMeta || { id: 'common', label: 'COMÚN' };
+    const tile = document.createElement('div');
+    tile.className = `crate-tile is-${rMeta.id}`;
+    const thumb = document.createElement('div');
+    thumb.className = 'crate-tile-thumb';
+    const imgUrl = sk.texUrl || (sk.texKey && texSrc[sk.texKey]) || '';
+    if (imgUrl) thumb.style.backgroundImage = `url(${imgUrl})`;
+    const lbl = document.createElement('div');
+    lbl.className = 'crate-tile-name';
+    lbl.textContent = sk.name;
+    const rar = document.createElement('div');
+    rar.className = `crate-tile-rar is-${rMeta.id}`;
+    rar.textContent = rMeta.label;
+    tile.append(thumb, lbl, rar);
+    return tile;
+  }
+
+  _runCrateRoulette(res) {
+    const track = vfEl('crate-roulette-track');
+    const viewport = vfEl('crate-roulette-viewport');
+    const spinBtn = vfEl('btn-crate-spin');
+    const resBox = vfEl('crate-result-box');
+    if (!track || !viewport || !this.game.armory) return;
+
+    this._crateSpinning = true;
+    this._lastWonSkinId = res.skin.id;
+    if (spinBtn) spinBtn.disabled = true;
+    if (resBox) resBox.hidden = true;
+
+    const pool = this.game.armory.getCratePool();
+    const texSrc = (typeof NANO_BANANA_TEXTURES !== 'undefined') ? NANO_BANANA_TEXTURES : {};
+    const totalCards = 48;
+    const winIdx = 38;
+    vfClearChildren(track);
+
+    for (let i = 0; i < totalCards; i++) {
+      let pick;
+      if (i === winIdx) {
+        pick = res.skin;
+      } else {
+        const r = Math.random() * 100;
+        const tier = r >= 92 ? 'epic' : (r >= 64 ? 'rare' : 'common');
+        const sub = pool.filter((s) => s.rarity === tier);
+        pick = (sub.length ? sub : pool)[Math.floor(Math.random() * (sub.length ? sub.length : pool.length))];
+      }
+      track.appendChild(this._makeCrateTile(pick, texSrc));
+    }
+
+    const cardW = 118; // 110px + 8px gap
+    const vpW = viewport.clientWidth || 360;
+    const jitter = (Math.random() - 0.5) * 44;
+    const targetX = (winIdx * cardW + 55) - (vpW * 0.5) + jitter;
+
+    track.style.transition = 'none';
+    track.style.transform = 'translateX(0px)';
+    void track.offsetWidth;
+
+    const spinMs = 4600;
+    track.style.transition = `transform ${spinMs}ms cubic-bezier(0.10, 0.85, 0.14, 1.0)`;
+    track.style.transform = `translateX(-${Math.max(0, Math.round(targetX))}px)`;
+
+    // Play subtle decelerating roulette ticks
+    const tickDelays = [120, 220, 330, 460, 610, 780, 980, 1210, 1480, 1790, 2150, 2580, 3080, 3650, 4220];
+    tickDelays.forEach((ms) => {
+      setTimeout(() => {
+        if (this.game.audio && this.game.audio.playClick) this.game.audio.playClick();
+      }, ms);
+    });
+
+    setTimeout(() => {
+      this._crateSpinning = false;
+      if (spinBtn) spinBtn.disabled = false;
+      if (this.game.audio && this.game.audio.playPickup) this.game.audio.playPickup('ammo');
+
+      const rThumb = vfEl('crate-result-thumb');
+      const rRar = vfEl('crate-result-rarity');
+      const rName = vfEl('crate-result-name');
+      const rSub = vfEl('crate-result-sub');
+      const imgUrl = res.skin.texUrl || (res.skin.texKey && texSrc[res.skin.texKey]) || '';
+      if (rThumb) rThumb.style.backgroundImage = imgUrl ? `url(${imgUrl})` : 'none';
+      if (rRar) {
+        rRar.className = `rarity-pill is-${res.rarity.id}`;
+        rRar.textContent = res.rarity.label;
+      }
+      if (rName) rName.textContent = res.skin.name;
+      if (rSub) {
+        rSub.textContent = res.isDuplicate
+          ? `Repetida · Reembolso de +${res.refundCoins} monedas`
+          : '¡Nueva skin desbloqueada en tu colección!';
+      }
+      if (resBox) resBox.hidden = false;
+      this._renderArmorySkins();
+    }, spinMs + 120);
   }
 
   _bindLoadoutPicker() {
@@ -1844,6 +1965,12 @@ export class SettingsAndMenuUI {
       showSecurityFeedback(res.message || (res.ok ? 'Correo guardado.' : 'Error al guardar correo.'), !res.ok);
     });
 
+    on('btn-security-check-email', async () => {
+      if (!social || typeof social.checkRecoveryEmailVerified !== 'function') return;
+      const res = await social.checkRecoveryEmailVerified();
+      showSecurityFeedback(res.message || (res.ok ? 'Correo verificado.' : 'Aún pendiente de verificación.'), !res.ok);
+    });
+
     on('btn-security-save-pass', async () => {
       if (!social) return;
       const curP = vfEl('security-cur-pass');
@@ -2009,10 +2136,14 @@ export class SettingsAndMenuUI {
     }
     if (secEmailStatus) {
       if (u && u.recoveryEmail) {
-        secEmailStatus.textContent = `Correo vinculado: ${u.recoveryEmail}${u.emailVerified ? ' (Verificado)' : ''}`;
+        secEmailStatus.textContent = `Correo vinculado: ${u.recoveryEmail}${u.emailVerified ? ' (Verificado)' : ' (Pendiente de verificación)'}`;
       } else {
         secEmailStatus.textContent = 'Sin correo de recuperación vinculado.';
       }
+    }
+    const secVerifyRow = vfEl('security-email-verify-row');
+    if (secVerifyRow) {
+      secVerifyRow.hidden = !(u && u.recoveryEmail && !u.emailVerified);
     }
     if (secEmailInp && u && u.recoveryEmail && document.activeElement !== secEmailInp) {
       secEmailInp.value = u.recoveryEmail;

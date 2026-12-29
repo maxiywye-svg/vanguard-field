@@ -4829,3 +4829,265 @@ input[type="range"] {
   text-align: center;
   letter-spacing: 0.08em;
 }
+
+/* =====================================================================
+ * V8.1 — NANO BANANA SKIN CRATE WIDGET, ROULETTE & RARITY TIERS
+ * ===================================================================== */
+.crate-side-widget {
+  position: fixed;
+  left: max(14px, env(safe-area-inset-left));
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 12;
+  width: 134px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 14px;
+  background: linear-gradient(160deg, rgba(15, 25, 34, 0.94), rgba(28, 22, 16, 0.94));
+  border: 1.5px solid rgba(251, 191, 36, 0.55);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.58), 0 0 24px rgba(245, 158, 11, 0.22);
+}
+
+.crate-side-visual {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.crate-side-visual img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.crate-side-tag {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: rgba(9, 15, 22, 0.84);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  font-family: var(--vf-font-mono);
+  font-size: 0.62rem;
+  font-weight: 800;
+  text-align: center;
+  letter-spacing: 0.08em;
+}
+
+.crate-side-btn {
+  width: 100%;
+  padding: 8px 6px !important;
+  font-size: 0.78rem !important;
+  background: linear-gradient(135deg, #f59e0b, #f97316) !important;
+  color: #160c03 !important;
+}
+
+@media (max-width: 760px) {
+  .crate-side-widget {
+    top: auto;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    transform: none;
+    width: 102px;
+    padding: 6px;
+    gap: 6px;
+  }
+  .crate-side-btn {
+    padding: 6px 4px !important;
+    font-size: 0.68rem !important;
+  }
+}
+
+.crate-card {
+  width: min(620px, 95vw);
+  max-height: 92dvh;
+  overflow-y: auto;
+  border: 1.5px solid rgba(251, 191, 36, 0.50);
+}
+
+.crate-hero-row {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, rgba(15, 23, 42, 0.78), rgba(32, 22, 14, 0.78));
+  border: 1px solid rgba(251, 191, 36, 0.30);
+}
+
+.crate-hero-img {
+  width: 112px;
+  height: 112px;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1.5px solid rgba(56, 189, 248, 0.55);
+  flex-shrink: 0;
+}
+
+.crate-hero-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.crate-odds-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.rarity-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-family: var(--vf-font-mono);
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+.rarity-pill.is-common { background: rgba(56, 189, 248, 0.18); border: 1px solid rgba(56, 189, 248, 0.55); color: #bae6fd; }
+.rarity-pill.is-rare   { background: rgba(192, 132, 252, 0.20); border: 1px solid rgba(192, 132, 252, 0.62); color: #e9d5ff; }
+.rarity-pill.is-epic   { background: rgba(245, 158, 11, 0.24); border: 1px solid rgba(251, 191, 36, 0.78); color: #fef08a; box-shadow: 0 0 12px rgba(245, 158, 11, 0.32); }
+.rarity-pill.is-starter { background: rgba(148, 163, 184, 0.18); border: 1px solid rgba(148, 163, 184, 0.45); color: #e2e8f0; }
+
+.crate-hero-desc {
+  margin: 0 0 10px;
+  font-size: 0.78rem;
+  color: rgba(226, 232, 240, 0.85);
+}
+
+.crate-buy-btn {
+  width: 100%;
+  background: linear-gradient(135deg, #f59e0b, #f97316) !important;
+  color: #160c03 !important;
+}
+
+.crate-roulette-wrap {
+  position: relative;
+  margin-top: 14px;
+  padding: 10px 0;
+  border-radius: 12px;
+  background: rgba(6, 11, 18, 0.90);
+  border: 1.5px solid rgba(56, 189, 248, 0.35);
+  overflow: hidden;
+}
+
+.crate-needle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg, #fde047, #f97316, #fde047);
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.9);
+  z-index: 4;
+  pointer-events: none;
+}
+
+.crate-roulette-viewport {
+  width: 100%;
+  overflow: hidden;
+}
+
+.crate-roulette-track {
+  display: flex;
+  gap: 8px;
+  padding: 4px 0;
+  will-change: transform;
+}
+
+.crate-tile {
+  flex: 0 0 110px;
+  padding: 6px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1.5px solid rgba(148, 163, 184, 0.30);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.crate-tile.is-common { border-color: rgba(56, 189, 248, 0.55); }
+.crate-tile.is-rare   { border-color: rgba(192, 132, 252, 0.72); box-shadow: inset 0 0 14px rgba(168, 85, 247, 0.22); }
+.crate-tile.is-epic   { border-color: rgba(251, 191, 36, 0.90); box-shadow: inset 0 0 16px rgba(245, 158, 11, 0.32); }
+
+.crate-tile-thumb {
+  width: 100%;
+  height: 62px;
+  border-radius: 6px;
+  background-size: cover;
+  background-position: center;
+  background-color: #1e293b;
+}
+
+.crate-tile-name {
+  font-family: var(--vf-font-display);
+  font-size: 0.70rem;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crate-tile-rar {
+  font-family: var(--vf-font-mono);
+  font-size: 0.58rem;
+  font-weight: 800;
+}
+.crate-tile-rar.is-common { color: #38bdf8; }
+.crate-tile-rar.is-rare   { color: #c084fc; }
+.crate-tile-rar.is-epic   { color: #fbbf24; }
+
+.crate-result-box {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(245, 158, 11, 0.16));
+  border: 1.5px solid rgba(251, 191, 36, 0.65);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.crate-result-thumb {
+  width: 68px;
+  height: 68px;
+  border-radius: 9px;
+  background-size: cover;
+  background-position: center;
+  border: 1.5px solid rgba(253, 224, 71, 0.65);
+  flex-shrink: 0;
+}
+
+.crate-result-info { flex: 1; min-width: 0; }
+.crate-result-name {
+  font-family: var(--vf-font-display);
+  font-size: 1.04rem;
+  font-weight: 800;
+  color: #fef3c7;
+  margin-top: 3px;
+}
+.crate-result-sub {
+  font-size: 0.76rem;
+  color: rgba(226, 232, 240, 0.85);
+}
+
+.skin-rarity-tag {
+  font-family: var(--vf-font-mono);
+  font-size: 0.58rem;
+  font-weight: 800;
+}
+.skin-rarity-tag.is-common  { color: #38bdf8; }
+.skin-rarity-tag.is-rare    { color: #c084fc; }
+.skin-rarity-tag.is-epic    { color: #fbbf24; }
+.skin-rarity-tag.is-starter { color: #94a3b8; }

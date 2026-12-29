@@ -2,7 +2,7 @@
 
 **Desarrollado por MaxiDev**
 
-**Versión actual:** `v8.0`  
+**Versión actual:** `v8.1`  
 **Jugar en web:** https://juego-de-guerra.vercel.app
 
 ## Descripción
@@ -12,9 +12,44 @@ Vanguard Field es un shooter táctico en primera persona (FPS) en 3D construido 
 ### Características principales
 - **Modos de juego:** Combate por Equipos (TDM al mejor de 5 rondas), Todos contra Todos (FFA) y Multijugador Online PvP.
 - **11 mapas tácticos 3D diurnos:** Polvo, Estación Polar, Refinería, Templo, Metro, Puerto, Oasis, Búnker, Mercado, Estadio y Volcán.
-- **Arsenal y personalización:** 9 armas tácticas con miras 3D, selector de 2 armas al inicio, skins desbloqueables con monedas, granadas con mecánico de "cooking" (fragmentación, humo y Molotov) y controles táctiles/PC configurables (ADS+FIRE, eje invertido, 3 niveles de autoapuntado).
-- **Sistema de cuentas y social 100% Cloudflare:** Registro rápido a pantalla completa con usuario único y contraseña (límite de 2 cuentas), panel de Seguridad con correo de recuperación, cambio de contraseña y códigos de recuperación, lista de amigos, solicitudes, invitaciones a salas, modo espectador y chat en partida.
+- **Arsenal, Cajas de Skins y personalización:** 9 armas tácticas con miras 3D, selector de 2 armas al inicio, **Caja de Skins con ruleta** y sistema de rarezas (**15 Comunes, 8 Raras, 2 Épicas**), granadas con mecánico de "cooking" (fragmentación, humo y Molotov) y controles táctiles/PC configurables (ADS+FIRE, eje invertido, 3 niveles de autoapuntado).
+- **Sistema de cuentas y social 100% Cloudflare:** Registro rápido a pantalla completa con usuario único y contraseña (límite de 2 cuentas), panel de Seguridad con **verificación de correo de recuperación**, cambio de contraseña y códigos de recuperación, lista de amigos, solicitudes, invitaciones a salas, modo espectador y chat en partida.
 - **Arquitectura optimizada:** Física y servidor autoritativo compilados en Rust/WASM, conexiones seguras HTTPS/WSS y recursos cargados de forma modular.
+
+---
+
+## Novedades de la versión v8.1
+
+### 1. Verificación de correo de recuperación con diseño profesional (HTML, CSS y JS)
+- Al agregar un correo de recuperación desde el panel de **Seguridad**, se envía un **correo de verificación real** para confirmar que el correo pertenece al jugador.
+- Tanto la plantilla del correo como la página oficial de confirmación (`/auth/verify-email`) están construidas con **HTML, CSS y JavaScript** con estética táctica oscura y el **logo oficial de Vanguard Field**.
+- Desde **Seguridad** puedes verificar al instante el estado con el botón **Ya verifiqué mi correo**.
+
+### 2. Caja de Skins con Ruleta, Rarezas y Colección en Armería
+- **Caja de Skins en el menú principal:** en el lateral izquierdo del menú aparece la nueva **Caja de Skins** con arte 3D dedicado y botón **ENTRAR** debajo.
+- **Apertura animada por ruleta (600 monedas):** al comprar una caja por **600 monedas**, gira una ruleta horizontal mostrando las skins hasta frenar en la skin ganadora y entregártela al instante (con opción de equiparla ahí mismo).
+- **25 skins clasificadas por rareza:**
+  - **15 Comunes:** `Desierto`, `Bosque`, `Tigre`, `Ártico`, `Cobalto`, `Acero`, `Hielo`, `Grafito`, `Oliva`, `Terracota`, `Pizarra`, `Cobre`, `Zafiro`, `Esmeralda`, `Obsidiana`.
+  - **8 Raras:** `Oro`, `Carbón`, `Carmesí`, `Neón`, `Fuego`, `Tóxico`, `Amatista`, `Cromo`.
+  - **2 Épicas:** `Dragón`, `Galaxia`.
+- **Menú de Skins solo para equipar:** se eliminó la compra directa en el menú de Skins; ahora muestra únicamente las skins que ya posees listas para equipar, indicando su rareza.
+
+### 3. Nueva economía basada en victorias y dificultad
+- **Bajas de bots sin recompensa directa:** eliminar bots ya no otorga monedas durante la partida; para ganar monedas debes **ganar la partida**.
+- **Recompensa por victoria según dificultad** (cada nivel inferior otorga un 50% menos):
+  - **Extremo:** `150` monedas por victoria.
+  - **Peligro (Difícil):** `75` monedas por victoria.
+  - **Normal:** `38` monedas por victoria.
+  - **Fácil:** `19` monedas por victoria.
+
+### 4. Audio realista unificado, iluminación mejorada e IA de bots más inteligente
+- **Disparos unificados:** todos los bots ahora utilizan exactamente el **mismo sonido de disparo multicapa** que el jugador (con atenuación realista por distancia).
+- **Nuevos efectos sonoros ambientales y físicos:**
+  - **Pasos 3D de bots** sincronizados con su zancada.
+  - **Golpes al chocar contra paredes u obstáculos.**
+  - **Sonido natural exterior** (brisa y aves procedurales acordes al bioma de cada mapa).
+- **Iluminación diurna mejorada:** mayor exposición tonal, luz ambiental más viva y neblina optimizada para mejor lectura de siluetas en los 11 mapas.
+- **IA de bots mejorada:** reacción inmediata al recibir daño por los flancos o espalda (giro táctico hacia el atacante), menor tiempo de respuesta, salto/deslizamiento evasivo en dificultades altas y mejor coordinación.
 
 ---
 

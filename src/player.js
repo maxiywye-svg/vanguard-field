@@ -1165,6 +1165,8 @@ export class PlayerController {
         const nb = mapRefSz.getNearbySolidBoxes
           ? mapRefSz.getNearbySolidBoxes(this.body.position.x, this.body.position.z, 2.2, this._nearbyBoxes)
           : mapRefSz.solidBoxes;
+        const preColX = colProxy.position.x;
+        const preColZ = colProxy.position.z;
         resolveSolidCollisions(
           colProxy,
           this.radius,
@@ -1175,6 +1177,10 @@ export class PlayerController {
           0.72,
           { minX: minBX, maxX: maxBX, minZ: minBZ, maxZ: maxBZ }
         );
+        const pushDist = Math.hypot(colProxy.position.x - preColX, colProxy.position.z - preColZ);
+        if (pushDist > 0.045 && Math.hypot(this.body.velocity.x, this.body.velocity.z) > 2.4 && this.game.audio && this.game.audio.playBump) {
+          this.game.audio.playBump(Math.min(1, pushDist * 4.5));
+        }
         this.body.position.x = colProxy.position.x;
         this.body.position.z = colProxy.position.z;
       } else {

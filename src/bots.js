@@ -820,24 +820,24 @@ export {
 // ----------------------------------------------------------------------------
 export const BOT_DIFF = {
   easy: {
-    speed: 2.6, accel: 9.5, range: 28, react: 0.72, fireInt: 0.44, spread: 0.105,
-    dmg: 5, mag: 16, reload: 2.35, burst: 2, burstPause: 0.78, lowHp: 32, turnRate: 5.8,
-    hpMult: 0.75, hitScale: 0.62, canSlide: false, canJump: false, canRevive: true, canDrag: false, ignoresSuppression: false
+    speed: 2.8, accel: 10.5, range: 30, react: 0.60, fireInt: 0.42, spread: 0.095,
+    dmg: 5, mag: 16, reload: 2.25, burst: 2, burstPause: 0.70, lowHp: 34, turnRate: 6.8,
+    hpMult: 0.75, hitScale: 0.64, canSlide: false, canJump: false, canRevive: true, canDrag: false, ignoresSuppression: false
   },
   normal: {
-    speed: 3.15, accel: 11.5, range: 34, react: 0.56, fireInt: 0.34, spread: 0.078,
-    dmg: 7, mag: 20, reload: 2.0, burst: 2, burstPause: 0.62, lowHp: 38, turnRate: 7.2,
-    hpMult: 0.85, hitScale: 0.72, canSlide: false, canJump: false, canRevive: true, canDrag: false, ignoresSuppression: false
+    speed: 3.45, accel: 13.0, range: 38, react: 0.42, fireInt: 0.30, spread: 0.068,
+    dmg: 7, mag: 22, reload: 1.85, burst: 3, burstPause: 0.52, lowHp: 42, turnRate: 8.8,
+    hpMult: 0.85, hitScale: 0.76, canSlide: false, canJump: false, canRevive: true, canDrag: false, ignoresSuppression: false
   },
   hard: {
-    speed: 4.95, accel: 19.5, range: 50, react: 0.15, fireInt: 0.14, spread: 0.022,
-    dmg: 13, mag: 30, reload: 1.25, burst: 4, burstPause: 0.25, lowHp: 56, turnRate: 13.5,
-    hpMult: 1.15, hitScale: 1.05, canSlide: false, canJump: false, canRevive: true, canDrag: false, ignoresSuppression: false
+    speed: 5.15, accel: 21.0, range: 54, react: 0.12, fireInt: 0.13, spread: 0.019,
+    dmg: 13, mag: 32, reload: 1.15, burst: 4, burstPause: 0.22, lowHp: 58, turnRate: 15.0,
+    hpMult: 1.15, hitScale: 1.08, canSlide: true, canJump: true, canRevive: true, canDrag: false, ignoresSuppression: false
   },
   extreme: {
-    speed: 5.55, accel: 23.0, range: 58, react: 0.08, fireInt: 0.105, spread: 0.013,
-    dmg: 16, mag: 36, reload: 1.0, burst: 5, burstPause: 0.16, lowHp: 75, turnRate: 17.5,
-    hpMult: 1.65, hitScale: 1.18, canSlide: true, canJump: true, canRevive: true, canDrag: true, ignoresSuppression: true
+    speed: 5.75, accel: 24.5, range: 62, react: 0.06, fireInt: 0.098, spread: 0.011,
+    dmg: 16, mag: 36, reload: 0.95, burst: 5, burstPause: 0.14, lowHp: 78, turnRate: 19.5,
+    hpMult: 1.65, hitScale: 1.20, canSlide: true, canJump: true, canRevive: true, canDrag: true, ignoresSuppression: true
   }
 };
 
@@ -1695,22 +1695,35 @@ export class Bot {
     this.hp = Math.max(0, this.hp - amount);
     this.visual.setHealthRatio(this.hp / this.maxHp);
 
-    // Immediate tactical reaction: dodge & prioritize attacker + alert squad
-    this.alertTimer = 4.2;
+    // Immediate tactical reaction: dodge, snap-turn toward attacker & alert squad
+    this.alertTimer = 4.6;
     this.strafeDir = -this.strafeDir;
-    this.strafeTimer = 0.42 + Math.random() * 0.48;
+    this.strafeTimer = 0.36 + Math.random() * 0.42;
+    this.reactTimer = Math.min(this.reactTimer, this.cfg.react * 0.45);
     if (attacker && attacker !== this) {
       this.lastAttacker = attacker;
-      this.attackerTimer = 3.8;
+      this.attackerTimer = 4.2;
       const ap = attacker.body ? attacker.body.position : attacker.pos;
       if (ap) {
         this.lastSeenPos.set(ap.x, ap.y, ap.z);
-        this.lastSeenTimer = 4.8;
+        this.lastSeenTimer = 5.2;
+        // Snap-rotate partially toward flanker so bots react credibly when shot from behind/sides
+        const atkYaw = Math.atan2(ap.x - this.pos.x, ap.z - this.pos.z);
+        let yd = atkYaw - this.yaw;
+        while (yd > Math.PI) yd -= Math.PI * 2;
+        while (yd < -Math.PI) yd += Math.PI * 2;
+        this.yaw += yd * (this.difficulty === 'extreme' ? 0.72 : (this.difficulty === 'hard' ? 0.58 : 0.42));
         if (this.game.squadDirector && this.game.match && this.game.match.mode === 'tdm') {
           this.game.squadDirector.reportIntel(this.team, ap, this.id, 2);
         }
       }
       this._targetScanTimer = 0;
+    }
+    // Evasive hop on hard/extreme when under fire and grounded
+    if (this.cfg.canJump && !this.isJumping && !this.isSliding && this.jumpCooldown <= 0 && Math.random() < 0.38) {
+      this.isJumping = true;
+      this.jumpVelY = 5.1;
+      this.jumpCooldown = 2.6;
     }
 
     if (this.hp <= 0) {
@@ -2619,7 +2632,17 @@ export class Bot {
     const spd = Math.hypot(this.vel.x, this.vel.z);
     const moveAmp = Math.min(1.0, spd / 3.8);
     if (moveAmp > 0.04 || isActivelyReviving || this.isSliding || this.isJumping) {
+      const prevStep = Math.floor(this.stride * 2.0);
       this.stride += dt * (isActivelyReviving ? 1.2 : (0.65 + spd * 0.28));
+      const nextStep = Math.floor(this.stride * 2.0);
+      if (
+        nextStep !== prevStep &&
+        !isActivelyReviving && !this.isSliding && !this.isJumping &&
+        spd > 0.85 &&
+        this.game.audio && typeof this.game.audio.playBotStep === 'function'
+      ) {
+        this.game.audio.playBotStep(this.pos, spd > 3.5);
+      }
     }
 
     if (isActivelyReviving) {
