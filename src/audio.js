@@ -284,6 +284,7 @@ export class SoundEngine {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    this._ensure100LayerPacks();
 
     if (!this.noiseBuf) {
       const sr = this.ctx.sampleRate || 44100;
@@ -688,12 +689,59 @@ export class SoundEngine {
     }
   }
 
+  _ensure100LayerPacks() {
+    if (this._packs100Promise || typeof window === 'undefined') return;
+    this._packs100Promise = Promise.all([
+      import('./audio_packs/motor-disparo-100-capas.js').catch(() => null),
+      import('./audio_packs/subfusil-100-capas.js').catch(() => null),
+      import('./audio_packs/escopeta-100-capas.js').catch(() => null)
+    ]).then(() => {
+      this._packs100Loaded = true;
+    }).catch(() => {});
+  }
+
+  _play100LayerPlayerShot(weaponId) {
+    if (typeof window === 'undefined' || !this.ctx) return false;
+    this._ensure100LayerPacks();
+    const vol = Math.max(0.05, Math.min(1.0, (this.masterVolume || 0.8) * 0.92));
+    try {
+      if (weaponId === 'M8-Breacher' && window.Shotgun100Layers) {
+        const sg = window.Shotgun100Layers;
+        sg.init(this.ctx);
+        sg.autoPump = true;
+        sg.setVolume(vol);
+        sg.fireShot();
+        return true;
+      }
+      if ((weaponId === 'K9-Pulse' || weaponId === 'VKR-Vector' || weaponId === 'G18-Tactical') && window.Smg100Layers) {
+        const smg = window.Smg100Layers;
+        smg.init(this.ctx);
+        smg.setVolume(vol * 0.95);
+        smg.fireShot();
+        return true;
+      }
+      if (weaponId !== 'SR-90' && window.Gunshot100Layers) {
+        const rf = window.Gunshot100Layers;
+        rf.init(this.ctx);
+        rf.setVolume(vol);
+        rf.fireShot();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   playShot(weaponId = 'VX-47', isBot = false, sourcePos = null) {
     if (this.muted || this.masterVolume <= 0.001) return;
     const nowMs = performance.now();
     if (isBot && nowMs - this._lastBotShotMs < 42) return;
     if (isBot) this._lastBotShotMs = nowMs;
     if (!this._ready(true)) return;
+
+    if (!isBot && this._play100LayerPlayerShot(weaponId)) {
+      this._playShellClink(this.ctx.currentTime + (weaponId === 'M8-Breacher' ? 0.44 : 0.30), weaponId === 'M8-Breacher', 0.16);
+      return;
+    }
 
     const profile = weaponId === 'MK-18'
       ? MK18_PROFILE

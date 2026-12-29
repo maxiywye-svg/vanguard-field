@@ -9,6 +9,7 @@ pub const OP_RESPAWN_REQ: u8 = 0x04;
 pub const OP_PING: u8 = 0x05;
 pub const OP_LOADOUT: u8 = 0x06;
 pub const OP_CHAT: u8 = 0x07;
+pub const OP_HOST_ACTION: u8 = 0x08;
 
 // Server -> Client opcodes
 pub const OP_WELCOME: u8 = 0x81;
@@ -21,6 +22,15 @@ pub const OP_PONG: u8 = 0x87;
 pub const OP_ERROR: u8 = 0x88;
 pub const OP_CHAT_MSG: u8 = 0x89;
 pub const OP_PLAYER_INFO: u8 = 0x8A;
+pub const OP_ROOM_CONFIG: u8 = 0x8B;
+pub const OP_KICKED: u8 = 0x8C;
+
+// Host action subtypes for OP_HOST_ACTION [op:1, act:1, target_pid:1, val:2]
+pub const HOST_ACT_START: u8 = 1;
+pub const HOST_ACT_SET_TEAM: u8 = 2;
+pub const HOST_ACT_BAN_WEAPON: u8 = 3;
+pub const HOST_ACT_KICK: u8 = 4;
+pub const HOST_ACT_SET_LOBBY: u8 = 5;
 
 pub const MAX_CHAT_LEN: usize = 96;
 pub const TEAM_SPECTATOR: u8 = 255;
@@ -307,3 +317,12 @@ pub fn decode_chat(b: &[u8]) -> Option<(usize, [u8; MAX_CHAT_LEN])> {
     final_buf[..flen].copy_from_slice(&tbytes[..flen]);
     Some((flen, final_buf))
 }
+
+/// Decodes C2S_HOST_ACTION `[op:1, action:1, target_pid:1, value:u16]`.
+pub fn decode_host_action(b: &[u8]) -> Option<(u8, u8, u16)> {
+    if b.len() < 5 || b[0] != OP_HOST_ACTION {
+        return None;
+    }
+    Some((b[1], b[2], read_u16(b, 3)))
+}
+

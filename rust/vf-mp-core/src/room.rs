@@ -34,8 +34,8 @@ pub const TARGET_BROADCAST: u8 = 0;
 pub const TARGET_UNICAST: u8 = 1;
 pub const TARGET_EXCEPT: u8 = 2;
 
-const STATE_MAGIC: [u8; 4] = *b"VF73";
-const STATE_HEADER_LEN: usize = 14;
+const STATE_MAGIC: [u8; 4] = *b"VF74";
+const STATE_HEADER_LEN: usize = 18;
 const STATE_SLOT_LEN: usize = 38; // 21 fixed bytes + 1 name_len + 16 name bytes
 
 #[derive(Clone, Copy)]
@@ -154,6 +154,10 @@ pub struct Room {
     pub round: u8,
     pub score_blue: u8,
     pub score_red: u8,
+    pub host_pid: u8,
+    pub lobby_hold: bool,
+    pub lobby_started: bool,
+    pub banned_weapons_mask: u16,
     pub server_tick: u32,
     pub last_snapshot_ms: u32,
     pub phase_end_ms: u32,
@@ -169,6 +173,10 @@ impl Room {
             round: 1,
             score_blue: 0,
             score_red: 0,
+            host_pid: 255,
+            lobby_hold: false,
+            lobby_started: true,
+            banned_weapons_mask: 0,
             server_tick: 0,
             last_snapshot_ms: 0,
             phase_end_ms: 0,
@@ -188,12 +196,58 @@ impl Room {
         self.round = 1;
         self.score_blue = 0;
         self.score_red = 0;
+        self.host_pid = 255;
+        self.lobby_hold = false;
+        self.lobby_started = true;
+        self.banned_weapons_mask = 0;
         self.server_tick = 0;
         self.last_snapshot_ms = now_ms;
         self.phase_end_ms = 0;
         for i in 0..MAX_SLOTS {
             self.players[i] = Player::empty(i as u8);
         }
+    }
+
+    #[inline]
+    pub fn is_weapon_banned(&self, wid: u8) -> bool {
+        wid < 9 && (self.banned_weapons_mask & (1u16 << wid)) != 0
+    }
+
+    #[inline]
+    pub fn first_allowed_weapon(&self) -> u8 {
+        for wid in 0u8..9 {
+            if !self.is_weapon_banned(wid) {
+                return wid;
+            }
+        }
+        0
+    }
+
+    fn elect_host(&mut self) {
+        if (self.host_pid as usize) < MAX_PLAYERS
+            && self.players[self.host_pid as usize].active
+            && !self.players[self.host_pid as usize].is_spectator
+        {
+            return;
+        }
+        self.host_pid = 255;
+        for i in 0..MAX_PLAYERS {
+            if self.players[i].active && !self.players[i].is_spectator {
+                self.host_pid = i as u8;
+                return;
+            }
+        }
+    }
+
+    fn push_room_config(&self, out: &mut OutWriter<'_>) {
+        // [op:1, host_pid:1, lobby_started:1, spectator_count:1, banned_mask:u16] = 6 bytes
+        let mut pkt = [0u8; 6];
+        pkt[0] = OP_ROOM_CONFIG;
+        pkt[1] = self.host_pid;
+        pkt[2] = if self.lobby_started || !self.lobby_hold { 1 } else { 0 };
+        pkt[3] = self.spectator_count().min(255) as u8;
+        write_u16(&mut pkt, 4, self.banned_weapons_mask);
+        out.push_envelope(TARGET_BROADCAST, 0, &pkt);
     }
 
     /// Count active combatant slots (excludes spectators).
@@ -351,6 +405,16 @@ impl Room {
         self.players[idx] = Player::empty(pid);
 
         if !was_spec {
+            if self.active_count() == 0 {
+                self.host_pid = 255;
+                self.lobby_hold = false;
+                self.lobby_started = true;
+                self.banned_weapons_mask = 0;
+                self.phase = PHASE_WAITING;
+                self.phase_end_ms = 0;
+            } else {
+                self.elect_host();
+            }
             let ev = [OP_PLAYER_EVENT, EV_LEFT, pid, was_team, 0, 0, 0, 0, 0, 0];
             out.push_envelope(TARGET_BROADCAST, 0, &ev);
             if self.active_count() < 2 {
@@ -364,6 +428,7 @@ impl Room {
                 self.push_snapshot(now_ms, out);
             }
         }
+        self.push_room_config(out);
     }
 
     /// Purge any slot whose bit is NOT set in `live_mask` (clears ghost players after hibernation/redeploy).
@@ -398,6 +463,7 @@ impl Room {
             OP_PING => self.on_ping(pid, data, now_ms, out),
             OP_LOADOUT => self.on_loadout(pid, data),
             OP_CHAT => self.on_chat(pid, data, now_ms, out),
+            OP_HOST_ACTION => self.on_host_action(pid, data, now_ms, out),
             _ => out.push_envelope(TARGET_UNICAST, pid, &[OP_ERROR, ERR_BAD_PACKET]),
         }
     }
@@ -469,11 +535,15 @@ impl Room {
             maps::pick_spawn(self.map_id, self.players[idx].team, pid)
         };
 
+        let fallback_w = self.first_allowed_weapon();
+        let prim = if self.is_weapon_banned(j.weapon_primary) { fallback_w } else { j.weapon_primary };
+        let sec = if self.is_weapon_banned(j.weapon_secondary) { fallback_w } else { j.weapon_secondary };
+
         let p = &mut self.players[idx];
         p.joined = true;
-        p.primary_weapon = j.weapon_primary;
-        p.secondary_weapon = j.weapon_secondary;
-        p.weapon_id = j.weapon_primary;
+        p.primary_weapon = prim;
+        p.secondary_weapon = sec;
+        p.weapon_id = prim;
         p.skin_id = j.skin_id;
         p.name = j.name;
         p.name_len = j.name_len as u8;
@@ -496,6 +566,10 @@ impl Room {
             p.last_move_ms = p.respawn_lock_ms;
         }
         let team_out = p.team;
+
+        if !is_spec {
+            self.elect_host();
+        }
 
         // S2C_WELCOME [op:1, pid:1, team:1, map_id:1, mode:1, round:1, blue:1, red:1, sx:2, sz:2] = 12 bytes
         let mut w = [0u8; 12];
@@ -532,9 +606,9 @@ impl Room {
             write_i16(&mut ev, 8, quant_pos(sz));
             out.push_envelope(TARGET_BROADCAST, 0, &ev);
 
-            // Auto-start when at least 2 combatants are joined
+            // Auto-start only when not held in a private host lobby
             let joined_cnt = (0..MAX_PLAYERS).filter(|&i| self.players[i].active && self.players[i].joined && !self.players[i].is_spectator).count();
-            if joined_cnt >= 2 && self.phase == PHASE_WAITING {
+            if (!self.lobby_hold || self.lobby_started) && joined_cnt >= 2 && self.phase == PHASE_WAITING {
                 self.phase = PHASE_PLAYING;
                 for i in 0..MAX_PLAYERS {
                     if self.players[i].active && self.players[i].joined && !self.players[i].is_spectator && !self.players[i].alive {
@@ -544,6 +618,7 @@ impl Room {
             }
         }
 
+        self.push_room_config(out);
         self.push_round_state(out);
         // Push an immediate snapshot so players/spectators see everyone right away
         self.push_snapshot(now_ms, out);
@@ -630,6 +705,15 @@ impl Room {
         self.players[aid].last_hit_seq = claim.seq;
         self.players[aid].has_hit_seq = true;
 
+        // Block combat while waiting in host lobby
+        if self.lobby_hold && !self.lobby_started {
+            return;
+        }
+        // Block banned weapon usage
+        if self.is_weapon_banned(claim.weapon_id) {
+            out.push_envelope(TARGET_UNICAST, attacker_id, &[OP_ERROR, ERR_INVALID_ACTION]);
+            return;
+        }
         // Block weapon spoofing: attacker must own/equip the claimed weapon
         let owns_weapon = claim.weapon_id == self.players[aid].weapon_id
             || claim.weapon_id == self.players[aid].primary_weapon
@@ -798,11 +882,117 @@ impl Room {
             return;
         }
         let Some(lo) = decode_loadout(data) else { return; };
+        let fb = self.first_allowed_weapon();
+        let prim = if self.is_weapon_banned(lo.primary) { fb } else { lo.primary };
+        let sec = if self.is_weapon_banned(lo.secondary) { fb } else { lo.secondary };
+        let cur_banned = self.is_weapon_banned(self.players[idx].weapon_id);
         let p = &mut self.players[idx];
-        p.primary_weapon = lo.primary;
-        p.secondary_weapon = lo.secondary;
+        p.primary_weapon = prim;
+        p.secondary_weapon = sec;
+        if cur_banned {
+            p.weapon_id = prim;
+        }
         p.skin_id = lo.skin_id;
         p.grenade_type = lo.grenade_type;
+    }
+
+    fn on_host_action(&mut self, pid: u8, data: &[u8], now_ms: u32, out: &mut OutWriter<'_>) {
+        let idx = pid as usize;
+        if idx >= MAX_PLAYERS || !self.players[idx].active || !self.players[idx].joined || self.players[idx].is_spectator {
+            return;
+        }
+        if pid != self.host_pid {
+            out.push_envelope(TARGET_UNICAST, pid, &[OP_ERROR, ERR_INVALID_ACTION]);
+            return;
+        }
+        let Some((action, target_pid, val)) = decode_host_action(data) else {
+            out.push_envelope(TARGET_UNICAST, pid, &[OP_ERROR, ERR_BAD_PACKET]);
+            return;
+        };
+
+        match action {
+            HOST_ACT_SET_LOBBY => {
+                let hold = val != 0;
+                self.lobby_hold = hold;
+                self.lobby_started = !hold;
+                if hold {
+                    self.phase = PHASE_WAITING;
+                    self.phase_end_ms = 0;
+                }
+                self.push_room_config(out);
+                self.push_round_state(out);
+            }
+            HOST_ACT_START => {
+                self.lobby_started = true;
+                self.phase = PHASE_PLAYING;
+                self.round = 1;
+                self.score_blue = 0;
+                self.score_red = 0;
+                self.phase_end_ms = 0;
+                for i in 0..MAX_PLAYERS {
+                    if self.players[i].active && self.players[i].joined && !self.players[i].is_spectator {
+                        self.players[i].kills = 0;
+                        self.players[i].deaths = 0;
+                    }
+                }
+                self.respawn_all_players(now_ms, out);
+                self.push_room_config(out);
+                self.push_round_state(out);
+                self.push_snapshot(now_ms, out);
+            }
+            HOST_ACT_SET_TEAM => {
+                let tidx = target_pid as usize;
+                if tidx >= MAX_PLAYERS || !self.players[tidx].active || !self.players[tidx].joined || self.players[tidx].is_spectator {
+                    out.push_envelope(TARGET_UNICAST, pid, &[OP_ERROR, ERR_INVALID_ACTION]);
+                    return;
+                }
+                let new_team = if val == 0 { 0u8 } else { 1u8 };
+                self.players[tidx].team = new_team;
+                let (sx, sy, sz, yaw) = maps::pick_spawn(self.map_id, new_team, target_pid);
+                self.players[tidx].x = sx;
+                self.players[tidx].y = sy;
+                self.players[tidx].z = sz;
+                self.players[tidx].yaw = yaw;
+                self.push_player_info(TARGET_BROADCAST, 0, tidx, out);
+                self.push_snapshot(now_ms, out);
+            }
+            HOST_ACT_BAN_WEAPON => {
+                let mask = val & 0x01FF;
+                if mask == 0x01FF {
+                    out.push_envelope(TARGET_UNICAST, pid, &[OP_ERROR, ERR_INVALID_ACTION]);
+                    return;
+                }
+                self.banned_weapons_mask = mask;
+                let fb = self.first_allowed_weapon();
+                for i in 0..MAX_PLAYERS {
+                    if self.players[i].active && !self.players[i].is_spectator {
+                        if self.is_weapon_banned(self.players[i].primary_weapon) {
+                            self.players[i].primary_weapon = fb;
+                        }
+                        if self.is_weapon_banned(self.players[i].secondary_weapon) {
+                            self.players[i].secondary_weapon = fb;
+                        }
+                        if self.is_weapon_banned(self.players[i].weapon_id) {
+                            self.players[i].weapon_id = self.players[i].primary_weapon;
+                        }
+                    }
+                }
+                self.push_room_config(out);
+                self.push_snapshot(now_ms, out);
+            }
+            HOST_ACT_KICK => {
+                let tidx = target_pid as usize;
+                if target_pid == pid || tidx >= MAX_SLOTS || !self.players[tidx].active {
+                    out.push_envelope(TARGET_UNICAST, pid, &[OP_ERROR, ERR_INVALID_ACTION]);
+                    return;
+                }
+                out.push_envelope(TARGET_UNICAST, target_pid, &[OP_KICKED, 1]);
+                self.disconnect(target_pid, now_ms, out);
+            }
+            _ => {
+                out.push_envelope(TARGET_UNICAST, pid, &[OP_ERROR, ERR_BAD_PACKET]);
+            }
+        }
     }
 
     fn on_chat(&mut self, pid: u8, data: &[u8], now_ms: u32, out: &mut OutWriter<'_>) {
@@ -922,6 +1112,9 @@ impl Room {
         dst[8] = self.score_blue;
         dst[9] = self.score_red;
         write_u32(dst, 10, self.server_tick);
+        dst[14] = self.host_pid;
+        dst[15] = (if self.lobby_hold { 1 } else { 0 }) | (if self.lobby_started { 2 } else { 0 });
+        write_u16(dst, 16, self.banned_weapons_mask);
         let mut off = STATE_HEADER_LEN;
         for p in &self.players {
             dst[off] = if p.active { 1 } else { 0 }
@@ -960,6 +1153,10 @@ impl Room {
         self.score_blue = src[8];
         self.score_red = src[9];
         self.server_tick = read_u32(src, 10);
+        self.host_pid = src[14];
+        self.lobby_hold = (src[15] & 1) != 0;
+        self.lobby_started = (src[15] & 2) != 0;
+        self.banned_weapons_mask = read_u16(src, 16) & 0x01FF;
         self.last_snapshot_ms = now_ms;
         // If hibernated during round/match end, finish promptly on wake
         self.phase_end_ms = if self.phase == PHASE_ROUND_END || self.phase == PHASE_MATCH_END {
@@ -1415,4 +1612,69 @@ mod tests {
             assert_eq!(r.players[p1 as usize].hp, hp_after_valid);
         }
     }
+
+    #[test]
+    fn test_host_lobby_team_ban_and_kick() {
+        let mut r = Room::new();
+        r.init(MODE_TDM, 0, 1000);
+        let p0 = r.connect(1000) as u8;
+        let p1 = r.connect(1010) as u8;
+        let mut buf = [0u8; 4096];
+
+        let mk_join = |w0: u8, w1: u8, name: &[u8]| {
+            let mut p = [0u8; 22];
+            p[0] = OP_JOIN; p[1] = w0; p[2] = w1; p[3] = 0; p[4] = name.len() as u8;
+            p[5..5 + name.len()].copy_from_slice(name);
+            p[..5 + name.len()].to_vec()
+        };
+        let mk_host = |act: u8, target: u8, val: u16| {
+            let mut p = [0u8; 5];
+            p[0] = OP_HOST_ACTION; p[1] = act; p[2] = target;
+            write_u16(&mut p, 3, val);
+            p
+        };
+
+        // Join p0 (becomes host) and set lobby hold
+        {
+            let mut ow = OutWriter::new(&mut buf);
+            r.handle_message(p0, &mk_join(0, 3, b"Host"), 1020, &mut ow);
+            r.handle_message(p0, &mk_host(HOST_ACT_SET_LOBBY, 0, 1), 1030, &mut ow);
+            r.handle_message(p1, &mk_join(3, 1, b"Guest"), 1040, &mut ow);
+        }
+        assert_eq!(r.host_pid, p0);
+        assert!(r.lobby_hold && !r.lobby_started);
+        assert_eq!(r.phase, PHASE_WAITING);
+
+        // Non-host cannot start or kick
+        {
+            let mut ow = OutWriter::new(&mut buf);
+            r.handle_message(p1, &mk_host(HOST_ACT_START, 0, 0), 1050, &mut ow);
+            r.handle_message(p1, &mk_host(HOST_ACT_KICK, p0, 0), 1060, &mut ow);
+        }
+        assert!(!r.lobby_started);
+        assert!(r.players[p0 as usize].active);
+
+        // Host assigns p1 to team 0, bans weapon 3 (SR-90), then starts match
+        {
+            let mut ow = OutWriter::new(&mut buf);
+            r.handle_message(p0, &mk_host(HOST_ACT_SET_TEAM, p1, 0), 1100, &mut ow);
+            r.handle_message(p0, &mk_host(HOST_ACT_BAN_WEAPON, 0, 1u16 << 3), 1110, &mut ow);
+            r.handle_message(p0, &mk_host(HOST_ACT_START, 0, 0), 1120, &mut ow);
+        }
+        assert_eq!(r.players[p1 as usize].team, 0);
+        assert!(r.is_weapon_banned(3));
+        assert_ne!(r.players[p1 as usize].primary_weapon, 3);
+        assert!(r.lobby_started);
+        assert_eq!(r.phase, PHASE_PLAYING);
+
+        // Host kicks p1
+        let kick_len = {
+            let mut ow = OutWriter::new(&mut buf);
+            r.handle_message(p0, &mk_host(HOST_ACT_KICK, p1, 0), 1200, &mut ow);
+            ow.pos
+        };
+        assert!(buf[..kick_len].windows(2).any(|w| w == [OP_KICKED, 1]));
+        assert!(!r.players[p1 as usize].active);
+    }
 }
+

@@ -3,6 +3,7 @@ import { DE_POLVO_MATS, DE_POLVO_CALLOUTS, DE_POLVO_PRIMS } from './de_polvo_dat
 import { MAPS_PACK_DATA } from './maps_pack_data.js';
 import { createWoodCrateModel, createMedkitPickupModel, createAmmoBoxPickupModel } from './props_throwables.js';
 import { _raySolidBoxesDist, syncWasmSolidBoxes } from './physics.js';
+import { hydrateRedesignedMapObstacles } from './map_redesigns.js';
 
 export const MAP_POOL = [
   'de_polvo', 'de_helado', 'de_fabrica', 'de_templo',
@@ -12,12 +13,12 @@ export const MAP_POOL = [
 export const MAP_CATALOG = {
   de_polvo:   { id: 'de_polvo',   title: 'Polvo',          shortLabel: 'Polvo',     subtitle: 'Ciudad Desértica Táctica',        theme: 'desert' },
   de_helado:  { id: 'de_helado',  title: 'Estación Polar', shortLabel: 'Polar',     subtitle: 'Estación Polar Ártica',           theme: 'arctic' },
-  de_fabrica: { id: 'de_fabrica', title: 'Refinería',      shortLabel: 'Refinería', subtitle: 'Refinería Nocturna y Trenes',     theme: 'dusk' },
+  de_fabrica: { id: 'de_fabrica', title: 'Refinería',      shortLabel: 'Refinería', subtitle: 'Refinería Táctica Rediseñada',    theme: 'dusk', redesigned: true },
   de_templo:  { id: 'de_templo',  title: 'Templo',         shortLabel: 'Templo',    subtitle: 'Ruinas Selváticas Mayas',         theme: 'jungle' },
-  de_neblina: { id: 'de_neblina', title: 'Metro',          shortLabel: 'Metro',     subtitle: 'Estación Metro Subterránea',      theme: 'metro' },
-  de_puerto:  { id: 'de_puerto',  title: 'Puerto',         shortLabel: 'Puerto',    subtitle: 'Puerto de Contenedores y Muelles',theme: 'noon' },
+  de_neblina: { id: 'de_neblina', title: 'Metro',          shortLabel: 'Metro',     subtitle: 'Estación Metro Rediseñada',       theme: 'metro', redesigned: true },
+  de_puerto:  { id: 'de_puerto',  title: 'Puerto',         shortLabel: 'Puerto',    subtitle: 'Puerto Táctico Rediseñado',       theme: 'noon', redesigned: true },
   de_oasis:   { id: 'de_oasis',   title: 'Oasis',          shortLabel: 'Oasis',     subtitle: 'Ciudadela Oasis del Cañón',       theme: 'desert' },
-  de_bunker:  { id: 'de_bunker',  title: 'Búnker',         shortLabel: 'Búnker',    subtitle: 'Silo Nuclear Subterráneo',        theme: 'bunker' },
+  de_bunker:  { id: 'de_bunker',  title: 'Búnker',         shortLabel: 'Búnker',    subtitle: 'Silo Subterráneo Rediseñado',     theme: 'bunker', redesigned: true },
   de_mercado: { id: 'de_mercado', title: 'Mercado',        shortLabel: 'Mercado',   subtitle: 'Barrio Nocturno de Luces',        theme: 'neon' },
   de_estadio: { id: 'de_estadio', title: 'Estadio',        shortLabel: 'Estadio',   subtitle: 'Arena Estadio Táctico',           theme: 'noon' },
   de_volcan:  { id: 'de_volcan',  title: 'Volcán',         shortLabel: 'Volcán',    subtitle: 'Observatorio Volcánico y Caldera',theme: 'volcano' }
@@ -1292,7 +1293,25 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
     }
   };
 
+  let _mapDisposed = false;
+  if (mapMeta && mapMeta.redesigned) {
+    const avoidPts = [...allySpawns, ...enemySpawns, playerStartSpawn];
+    hydrateRedesignedMapObstacles({
+      mapId: safeId,
+      mapGroup,
+      touchFlag,
+      getGroundHeight,
+      solidBoxes,
+      wallMeshes,
+      addBoxToGrid: (sb) => _insertToGrid(_boxGrid, sb.minX, sb.maxX, sb.minZ, sb.maxZ, sb),
+      syncWasmSolidBoxes,
+      avoidPoints: avoidPts,
+      isDisposed: () => _mapDisposed
+    }).catch(() => {});
+  }
+
   function dispose() {
+    _mapDisposed = true;
     clearDynamicProps();
     for (let i = 0; i < mergedGeos.length; i++) {
       mergedGeos[i].dispose();

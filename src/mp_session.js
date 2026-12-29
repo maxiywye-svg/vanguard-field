@@ -9,6 +9,13 @@ import {
   OP_ERROR,
   OP_CHAT_MSG,
   OP_PLAYER_INFO,
+  OP_ROOM_CONFIG,
+  OP_KICKED,
+  HOST_ACT_START,
+  HOST_ACT_SET_TEAM,
+  HOST_ACT_BAN_WEAPON,
+  HOST_ACT_KICK,
+  HOST_ACT_SET_LOBBY,
   TEAM_SPECTATOR,
   EV_RESPAWN,
   EV_LEFT,
@@ -91,6 +98,11 @@ export class OnlineSessionManager {
     this.mapId = 'de_polvo';
     this.myTeam = 0;
     this.isSpectator = false;
+    this.hostPid = 255;
+    this.lobbyStarted = true;
+    this.spectatorCount = 0;
+    this.bannedWeaponsMask = 0;
+    this._pendingLobbyHold = false;
     this._preferredSpectateName = '';
     this.status = 'idle'; // idle | connecting | connected | disconnected | error
     this._configLoaded = false;
@@ -98,6 +110,7 @@ export class OnlineSessionManager {
     this._respawnTimer = null;
     this._avatars = new Map(); // id -> { id, team, botClass, name, visual, group, nameTag, hitMeshes, alive, hp, pos, yaw, animT, hitFlashTimer, fireSoundCooldown }
     this._statusListeners = new Set();
+    this._rosterListeners = new Set();
 
     if (this.game && this.game.mpClient && typeof this.game.mpClient.onStatus === 'function') {
       this.game.mpClient.onStatus((st, detail) => {
@@ -117,6 +130,143 @@ export class OnlineSessionManager {
     if (typeof cb !== 'function') return () => {};
     this._statusListeners.add(cb);
     return () => this._statusListeners.delete(cb);
+  }
+
+  onRosterChange(cb) {
+    if (typeof cb !== 'function') return () => {};
+    this._rosterListeners.add(cb);
+    return () => this._rosterListeners.delete(cb);
+  }
+
+  _emitRoster() {
+    this._rosterListeners.forEach((fn) => {
+      try { fn(); } catch { /* ignore */ }
+    });
+  }
+
+  isHost() {
+    const mp = this.game && this.game.mpClient;
+    return Boolean(mp && !this.isSpectator && mp.playerId >= 0 && mp.playerId === this.hostPid);
+  }
+
+  isWeaponBanned(weaponIdx) {
+    return weaponIdx >= 0 && weaponIdx < 9 && ((this.bannedWeaponsMask & (1 << weaponIdx)) !== 0);
+  }
+
+  getRoster() {
+    const mp = this.game && this.game.mpClient;
+    if (!mp || !mp.connected) return [];
+    const list = [];
+    const seen = new Set();
+    if (!this.isSpectator && mp.playerId >= 0) {
+      seen.add(mp.playerId);
+      const myName = mp.playerNames.get(mp.playerId) || (this.game.social && this.game.social.user && this.game.social.user.username) || 'Operador';
+      list.push({
+        pid: mp.playerId,
+        name: myName,
+        team: mp.team,
+        isSelf: true,
+        isHost: mp.playerId === this.hostPid
+      });
+    }
+    mp.remotePlayers.forEach((p, id) => {
+      if (seen.has(id) || p.team === TEAM_SPECTATOR) return;
+      seen.add(id);
+      list.push({
+        pid: id,
+        name: mp.playerNames.get(id) || p.name || `OP-${id}`,
+        team: p.team,
+        isSelf: false,
+        isHost: id === this.hostPid
+      });
+    });
+    mp.playerNames.forEach((name, id) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      const av = this._avatars.get(id);
+      list.push({
+        pid: id,
+        name: name || `OP-${id}`,
+        team: av ? av.team : 0,
+        isSelf: id === mp.playerId,
+        isHost: id === this.hostPid
+      });
+    });
+    list.sort((a, b) => (a.isHost ? -1 : b.isHost ? 1 : a.pid - b.pid));
+    return list;
+  }
+
+  setLobbyHold(hold = true) {
+    const mp = this.game && this.game.mpClient;
+    if (!mp) return false;
+    return mp.sendHostAction(HOST_ACT_SET_LOBBY, 0, hold ? 1 : 0);
+  }
+
+  startLobbyMatch() {
+    const mp = this.game && this.game.mpClient;
+    if (!mp || !this.isHost()) return false;
+    return mp.sendHostAction(HOST_ACT_START, 0, 0);
+  }
+
+  assignPlayerTeam(targetPid, team) {
+    const mp = this.game && this.game.mpClient;
+    if (!mp || !this.isHost()) return false;
+    return mp.sendHostAction(HOST_ACT_SET_TEAM, targetPid & 0xff, team === 0 ? 0 : 1);
+  }
+
+  toggleBannedWeapon(weaponIdx) {
+    const mp = this.game && this.game.mpClient;
+    if (!mp || !this.isHost() || weaponIdx < 0 || weaponIdx >= 9) return false;
+    const nextMask = (this.bannedWeaponsMask ^ (1 << weaponIdx)) & 0x01ff;
+    if (nextMask === 0x01ff) {
+      if (this.game.hud && this.game.hud.showToast) {
+        this.game.hud.showToast('Debe quedar al menos 1 arma permitida.', true, 2.0);
+      }
+      return false;
+    }
+    return mp.sendHostAction(HOST_ACT_BAN_WEAPON, 0, nextMask);
+  }
+
+  kickPlayer(targetPid) {
+    const mp = this.game && this.game.mpClient;
+    if (!mp || !this.isHost() || targetPid === mp.playerId) return false;
+    return mp.sendHostAction(HOST_ACT_KICK, targetPid & 0xff, 0);
+  }
+
+  _updateSpectatorEye() {
+    const badge = vfEl('hud-spectator-eye');
+    const cntEl = vfEl('hud-spectator-count');
+    if (!badge) return;
+    const count = this.spectatorCount || 0;
+    const online = Boolean(this.game && this.game.match && this.game.match.isOnline);
+    badge.hidden = !(online && count > 0);
+    if (cntEl) cntEl.textContent = String(count);
+  }
+
+  _enforceLocalWeaponBans() {
+    const w = this.game && this.game.weapons;
+    if (!w || !Array.isArray(w.loadout) || this.bannedWeaponsMask === 0) return;
+    let firstAllowed = 0;
+    for (let i = 0; i < 9; i++) {
+      if (!this.isWeaponBanned(i)) { firstAllowed = i; break; }
+    }
+    let changed = false;
+    const nextLoadout = [...w.loadout];
+    for (let s = 0; s < nextLoadout.length; s++) {
+      if (this.isWeaponBanned(nextLoadout[s])) {
+        nextLoadout[s] = firstAllowed;
+        changed = true;
+      }
+    }
+    if (changed && typeof w.setLoadout === 'function') {
+      w.setLoadout(nextLoadout);
+      const mp = this.game && this.game.mpClient;
+      const skinIdx = (this.game.armory && typeof this.game.armory.getSkinIndex === 'function') ? this.game.armory.getSkinIndex() : 0;
+      if (mp) mp.sendLoadout(nextLoadout[0], nextLoadout[1] ?? firstAllowed, skinIdx, 0);
+      if (this.game.hud && this.game.hud.showToast) {
+        this.game.hud.showToast('Arma prohibida por el anfitrión reemplazada.', false, 2.2);
+      }
+    }
   }
 
   _emitStatus(st, detail = '') {
@@ -185,7 +335,7 @@ export class OnlineSessionManager {
     return { roomCode: firstEmpty, mode: safeMode, mapId: 'de_polvo', players: 0 };
   }
 
-  connectAndJoin({ roomCode = 'PUB-TDM-1', mode = 'tdm', mapId = 'de_polvo', spectate = false, targetName = '' } = {}) {
+  connectAndJoin({ roomCode = 'PUB-TDM-1', mode = 'tdm', mapId = 'de_polvo', spectate = false, targetName = '', createLobby = false } = {}) {
     const mp = this.game && this.game.mpClient;
     if (!mp || !mp.isAvailable()) {
       return { ok: false, message: 'Servidor online no configurado todavía.' };
@@ -199,8 +349,14 @@ export class OnlineSessionManager {
     this.mode = safeMode;
     this.mapId = safeMapId;
     this.isSpectator = Boolean(spectate);
+    this.hostPid = 255;
+    this.lobbyStarted = !createLobby;
+    this.spectatorCount = 0;
+    this.bannedWeaponsMask = 0;
+    this._pendingLobbyHold = Boolean(createLobby && !spectate);
     this._preferredSpectateName = String(targetName || '');
     this._clearAvatars();
+    this._updateSpectatorEye();
 
     const loadout = (this.game.weapons && Array.isArray(this.game.weapons.loadout)) ? this.game.weapons.loadout : [0, 1];
     const primary = Number.isFinite(loadout[0]) ? loadout[0] : 0;
@@ -236,7 +392,14 @@ export class OnlineSessionManager {
     this._clearAvatars();
     this.status = 'idle';
     this.isSpectator = false;
+    this.hostPid = 255;
+    this.lobbyStarted = true;
+    this.spectatorCount = 0;
+    this.bannedWeaponsMask = 0;
+    this._pendingLobbyHold = false;
     this._preferredSpectateName = '';
+    this._updateSpectatorEye();
+    this._emitRoster();
     if (this.game && this.game.match) {
       this.game.match.isOnline = false;
       this.game.match.isSpectator = false;
@@ -572,6 +735,12 @@ export class OnlineSessionManager {
       if (specExit) specExit.hidden = true;
       this._applyLocalRespawn(msg.spawnX, msg.spawnZ, this.myTeam === 1 ? 0 : Math.PI);
 
+      if (this._pendingLobbyHold) {
+        this._pendingLobbyHold = false;
+        this.setLobbyHold(true);
+      }
+      this._emitRoster();
+
       if (this.game.social && this.game.social.setPresence) {
         this.game.social.setPresence('in_match', {
           mode: authMode,
@@ -584,9 +753,49 @@ export class OnlineSessionManager {
     }
 
     if (msg.op === OP_PLAYER_INFO) {
+      if (mp && msg.playerId === mp.playerId && typeof msg.team === 'number') {
+        this.myTeam = msg.team;
+      }
       if (mp && msg.playerId !== mp.playerId && !msg.isSpectator) {
         const av = this._avatars.get(msg.playerId);
         if (av) this._ensureRemoteAvatar(msg.playerId, msg.team, av.weaponId || 0, msg.name);
+      }
+      this._emitRoster();
+      return;
+    }
+
+    if (msg.op === OP_ROOM_CONFIG) {
+      const wasWaiting = !this.lobbyStarted;
+      this.hostPid = msg.hostPid;
+      this.lobbyStarted = Boolean(msg.lobbyStarted);
+      this.spectatorCount = msg.spectatorCount || 0;
+      this.bannedWeaponsMask = msg.bannedWeaponsMask || 0;
+      this._updateSpectatorEye();
+      this._enforceLocalWeaponBans();
+
+      const ui = this.game && this.game.ui;
+      if (!this.isSpectator) {
+        if (!this.lobbyStarted) {
+          if (ui && typeof ui.showMpWaitingRoom === 'function') {
+            ui.showMpWaitingRoom();
+          }
+        } else if (wasWaiting) {
+          if (ui && typeof ui.closeMpWaitingRoomAndPlay === 'function') {
+            ui.closeMpWaitingRoomAndPlay();
+          }
+        }
+      }
+      this._emitRoster();
+      return;
+    }
+
+    if (msg.op === OP_KICKED) {
+      this.disconnect();
+      if (this.game && this.game.ui && typeof this.game.ui.showScreen === 'function') {
+        this.game.ui.showScreen('menu-screen');
+      }
+      if (this.game && this.game.hud && this.game.hud.showToast) {
+        this.game.hud.showToast('Fuiste expulsado de la sala por el anfitrión.', true, 3.6);
       }
       return;
     }

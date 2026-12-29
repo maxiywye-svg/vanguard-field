@@ -13,6 +13,7 @@ export const OP_RESPAWN_REQ = 0x04;
 export const OP_PING = 0x05;
 export const OP_LOADOUT = 0x06;
 export const OP_CHAT = 0x07;
+export const OP_HOST_ACTION = 0x08;
 // S2C opcodes
 export const OP_WELCOME = 0x81;
 export const OP_SNAPSHOT = 0x82;
@@ -24,6 +25,13 @@ export const OP_PONG = 0x87;
 export const OP_ERROR = 0x88;
 export const OP_CHAT_MSG = 0x89;
 export const OP_PLAYER_INFO = 0x8A;
+export const OP_ROOM_CONFIG = 0x8B;
+export const OP_KICKED = 0x8C;
+export const HOST_ACT_START = 1;
+export const HOST_ACT_SET_TEAM = 2;
+export const HOST_ACT_BAN_WEAPON = 3;
+export const HOST_ACT_KICK = 4;
+export const HOST_ACT_SET_LOBBY = 5;
 export const TEAM_SPECTATOR = 255;
 export const EV_JOINED = 1;
 export const EV_LEFT = 2;
@@ -253,7 +261,28 @@ export function decodeServerMessage(raw) {
         const name = new TextDecoder().decode(u8.subarray(6, 6 + nameLen));
         return { op, playerId, team, skinId, isSpectator, name };
     }
+    if (op === OP_ROOM_CONFIG && u8.byteLength >= 6) {
+        return {
+            op,
+            hostPid: dv.getUint8(1),
+            lobbyStarted: dv.getUint8(2) !== 0,
+            spectatorCount: dv.getUint8(3),
+            bannedWeaponsMask: dv.getUint16(4, true)
+        };
+    }
+    if (op === OP_KICKED && u8.byteLength >= 2) {
+        return { op, reason: dv.getUint8(1) };
+    }
     return null;
+}
+export function encodeHostAction(action, targetPid = 0, value = 0) {
+    const buf = new ArrayBuffer(5);
+    const dv = new DataView(buf);
+    dv.setUint8(0, OP_HOST_ACTION);
+    dv.setUint8(1, action & 0xff);
+    dv.setUint8(2, targetPid & 0xff);
+    dv.setUint16(3, value & 0xffff, true);
+    return new Uint8Array(buf);
 }
 export class MultiplayerClient {
     status = MP_FEATURE_STATUS;
@@ -264,6 +293,10 @@ export class MultiplayerClient {
     mapId = 0;
     mode = 1;
     isSpectator = false;
+    hostPid = 255;
+    lobbyStarted = true;
+    spectatorCount = 0;
+    bannedWeaponsMask = 0;
     pingMs = 0;
     lastError = 0;
     remotePlayers = new Map();
@@ -440,6 +473,12 @@ export class MultiplayerClient {
         this.ws.send(pkt);
         return true;
     }
+    sendHostAction(action, targetPid = 0, value = 0) {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN)
+            return false;
+        this.ws.send(encodeHostAction(action, targetPid, value));
+        return true;
+    }
     snapRemotePlayer(playerId, x, y, z) {
         const p = this.remotePlayers.get(playerId);
         if (!p)
@@ -531,11 +570,21 @@ export class MultiplayerClient {
             const skinId = msg.skinId || 0;
             this.playerNames.set(id, name);
             this.playerSkins.set(id, skinId);
+            if (id === this.playerId && typeof msg.team === 'number') {
+                this.team = msg.team;
+            }
             const cur = this.remotePlayers.get(id);
             if (cur) {
                 cur.name = name;
                 cur.skinId = skinId;
+                if (typeof msg.team === 'number') cur.team = msg.team;
             }
+        }
+        else if (msg.op === OP_ROOM_CONFIG) {
+            this.hostPid = msg.hostPid;
+            this.lobbyStarted = Boolean(msg.lobbyStarted);
+            this.spectatorCount = msg.spectatorCount || 0;
+            this.bannedWeaponsMask = msg.bannedWeaponsMask || 0;
         }
         else if (msg.op === OP_PLAYER_EVENT) {
             const kind = msg.eventKind;

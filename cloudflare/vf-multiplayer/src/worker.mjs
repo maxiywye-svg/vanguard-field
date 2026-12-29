@@ -186,6 +186,9 @@ export class MatchRoom extends DurableObject {
         if (targetMode === TARGET_EXCEPT && pid === senderPid) continue;
         try {
           ws.send(frame);
+          if (targetMode === TARGET_UNICAST && frame.length >= 2 && frame[0] === 0x8C) {
+            ws.close(4001, "Kicked by host");
+          }
         } catch {
           // Socket already closed; runtime will fire webSocketClose.
         }
@@ -389,7 +392,7 @@ export default {
           maxPlayersPerRoom: Number(env.MAX_PLAYERS_PER_ROOM || 8),
           maxSpectatorsPerRoom: 8,
           tickRateHz: Number(env.TICK_RATE_HZ || 15),
-          version: "7.3.3"
+          version: "7.4.0"
         },
         { headers: cors }
       );

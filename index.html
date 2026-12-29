@@ -571,12 +571,56 @@
      PAUSE SCREEN
      =================================================================== -->
 <section id="pause-screen" class="screen-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="pause-title">
-  <div class="panel-card" style="width:min(420px,100%);text-align:center;">
-    <h2 id="pause-title" class="panel-title" style="margin-bottom:14px;">PAUSA</h2>
-    <div class="btn-stack">
-      <button id="btn-resume" type="button" class="btn btn-primary">REANUDAR</button>
-      <button id="btn-pause-settings" type="button" class="btn">AJUSTES</button>
-      <button id="btn-pause-menu" type="button" class="btn btn-danger">VOLVER AL MENÚ</button>
+  <div class="pause-layout">
+    <div class="panel-card pause-main-card">
+      <h2 id="pause-title" class="panel-title" style="margin-bottom:14px;">PAUSA</h2>
+      <div class="btn-stack">
+        <button id="btn-resume" type="button" class="btn btn-primary">REANUDAR</button>
+        <button id="btn-pause-settings" type="button" class="btn">AJUSTES</button>
+        <button id="btn-pause-menu" type="button" class="btn btn-danger">VOLVER AL MENÚ</button>
+      </div>
+    </div>
+    <aside id="pause-online-roster" class="panel-card pause-roster-card" hidden aria-label="Jugadores en la sala">
+      <div class="pause-roster-head">
+        <span class="pause-roster-title">JUGADORES EN SALA</span>
+        <span id="pause-roster-code" class="pause-roster-code">SALA</span>
+      </div>
+      <div id="pause-roster-list" class="pause-roster-list"></div>
+    </aside>
+  </div>
+</section>
+
+<!-- ===================================================================
+     ONLINE WAITING ROOM (HOST LOBBY & GUEST WAIT SCREEN)
+     =================================================================== -->
+<section id="mp-waiting-screen" class="screen-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="mp-waiting-title">
+  <div class="panel-card mp-waiting-card">
+    <div class="mp-waiting-head">
+      <div>
+        <div id="mp-waiting-eyebrow" class="menu-eyebrow">SALA ONLINE</div>
+        <h2 id="mp-waiting-title" class="panel-title" style="margin:2px 0 4px;">SALA DE ESPERA</h2>
+        <p id="mp-waiting-status" class="mp-waiting-status">Esperando a que el anfitrión inicie la partida</p>
+      </div>
+      <div class="mp-waiting-room-pill">
+        <span class="mp-waiting-room-lbl">CÓDIGO</span>
+        <strong id="mp-waiting-code">VF-0000</strong>
+      </div>
+    </div>
+
+    <div class="mp-waiting-grid">
+      <div class="mp-waiting-section">
+        <div class="mp-waiting-sec-title">JUGADORES EN SALA</div>
+        <div id="mp-waiting-roster" class="mp-waiting-roster"></div>
+      </div>
+      <div class="mp-waiting-section">
+        <div class="mp-waiting-sec-title">ARMAS PROHIBIDAS</div>
+        <div id="mp-waiting-bans" class="mp-waiting-bans"></div>
+      </div>
+    </div>
+
+    <div class="mp-waiting-footer">
+      <button id="btn-mp-host-start" type="button" class="btn btn-primary" hidden>INICIAR PARTIDA</button>
+      <button id="btn-mp-waiting-leave" type="button" class="btn btn-danger">SALIR DE LA SALA</button>
     </div>
   </div>
 </section>
@@ -612,6 +656,13 @@
      IN-GAME HUD v3
      =================================================================== -->
 <div id="hud-root" hidden aria-label="Interfaz de juego">
+  <div id="hud-spectator-eye" hidden aria-live="polite" title="Espectadores viendo la partida">
+    <svg class="hud-eye-svg" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="12" cy="12" r="3" fill="currentColor"/>
+    </svg>
+    <span id="hud-spectator-count">1</span>
+  </div>
   <button id="btn-pause-hud" type="button" aria-label="Pausar juego" title="Pausar"><svg class="hud-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4" width="4.5" height="16" rx="1.4" fill="currentColor"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.4" fill="currentColor"/></svg></button>
   <button id="btn-fullscreen-hud" type="button" aria-label="Pantalla completa" title="Pantalla completa"><svg class="hud-icon icon-fs-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4H9M20 9V4H15M4 15V20H9M20 15V20H15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg><svg class="hud-icon icon-fs-exit" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4V9H4M15 4V9H20M9 20V15H4M15 20V15H20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   <button id="btn-hud-admin" type="button" hidden aria-label="Panel Administrador" title="Panel Admin">ADMIN</button>

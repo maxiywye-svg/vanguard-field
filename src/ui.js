@@ -151,7 +151,7 @@ export class SettingsAndMenuUI {
     const ids = [
       'loading-screen', 'menu-screen', 'skins-screen', 'loadout-screen',
       'match-config-screen', 'settings-screen', 'pause-screen', 'gameover-screen',
-      'mp-lobby-screen', 'social-screen'
+      'mp-lobby-screen', 'mp-waiting-screen', 'social-screen'
     ];
     for (const id of ids) {
       const el = vfEl(id);
@@ -168,6 +168,9 @@ export class SettingsAndMenuUI {
     if (target) target.hidden = false;
     if (id === 'settings-screen') {
       this._reflectSettingsUI();
+    }
+    if (id === 'pause-screen') {
+      this.renderPauseOnlineRoster();
     }
     if (id !== 'skins-screen' && this.game.closeArmoryPreview) {
       this.game.closeArmoryPreview();
@@ -2154,7 +2157,7 @@ export class SettingsAndMenuUI {
     return out;
   }
 
-  async launchOnlineMatch({ roomCode = '', mode = 'tdm', mapId = 'de_polvo', spectate = false, targetName = '' } = {}) {
+  async launchOnlineMatch({ roomCode = '', mode = 'tdm', mapId = 'de_polvo', spectate = false, targetName = '', createLobby = false } = {}) {
     const online = this.game && this.game.online;
     if (!online) return { ok: false, message: 'Módulo online no disponible.' };
     await online.loadConfig();
@@ -2169,7 +2172,8 @@ export class SettingsAndMenuUI {
       mode: safeMode,
       mapId: safeMap,
       spectate: Boolean(spectate),
-      targetName: String(targetName || '')
+      targetName: String(targetName || ''),
+      createLobby: Boolean(createLobby && !spectate)
     });
     if (!res || !res.ok) {
       return { ok: false, message: (res && res.message) || 'No se pudo conectar.' };
@@ -2185,6 +2189,9 @@ export class SettingsAndMenuUI {
         roomCode: res.roomCode,
         spectate: Boolean(spectate)
       });
+    }
+    if (createLobby && !spectate) {
+      this.showMpWaitingRoom();
     }
     return { ok: true, roomCode: res.roomCode, mode: res.mode, mapId: res.mapId, spectate: Boolean(spectate) };
   }
@@ -2347,7 +2354,7 @@ export class SettingsAndMenuUI {
         return;
       }
 
-      const res = await this.launchOnlineMatch({ roomCode, mode, mapId, spectate: false });
+      const res = await this.launchOnlineMatch({ roomCode, mode, mapId, spectate: false, createLobby: true });
       if (!res.ok) this._showMpLobbyFeedback(res.message || 'No se pudo conectar.', true);
     });
 
@@ -2387,6 +2394,15 @@ export class SettingsAndMenuUI {
     on('btn-mp-join-play', () => doJoinByCode(false));
     on('btn-mp-join-spectate', () => doJoinByCode(true));
 
+    on('btn-mp-host-start', () => {
+      if (this.game.online && typeof this.game.online.startLobbyMatch === 'function') {
+        this.game.online.startLobbyMatch();
+      }
+    });
+    on('btn-mp-waiting-leave', () => {
+      this.showScreen('menu-screen');
+    });
+
     on('btn-mp-practice-room', () => {
       const codeInp = vfEl('mp-room-code');
       const mapSel = vfEl('mp-map-select');
@@ -2411,10 +2427,193 @@ export class SettingsAndMenuUI {
     if (this.game.online && typeof this.game.online.onStatus === 'function') {
       this.game.online.onStatus(() => this._syncMpServerStatus());
     }
+    if (this.game.online && typeof this.game.online.onRosterChange === 'function') {
+      this.game.online.onRosterChange(() => {
+        const waitEl = vfEl('mp-waiting-screen');
+        if (waitEl && !waitEl.hidden) this.renderMpWaitingRoom();
+        const pauseEl = vfEl('pause-screen');
+        if (pauseEl && !pauseEl.hidden) this.renderPauseOnlineRoster();
+      });
+    }
     if (this.game.social && typeof this.game.social.subscribe === 'function') {
       this.game.social.subscribe((snap) => this._renderLobbyFriends(snap));
     }
     this._setMpTab('quick');
+  }
+
+  showMpWaitingRoom() {
+    const el = vfEl('mp-waiting-screen');
+    if (el) el.hidden = false;
+    if (document.pointerLockElement && document.exitPointerLock) {
+      try { document.exitPointerLock(); } catch { /* ignore */ }
+    }
+    this.renderMpWaitingRoom();
+  }
+
+  closeMpWaitingRoomAndPlay() {
+    const el = vfEl('mp-waiting-screen');
+    if (el) el.hidden = true;
+    const hud = vfEl('hud-root');
+    if (hud) hud.hidden = false;
+    if (this.game && this.game.match && this.game.match.state !== 'playing') {
+      this.game.match.state = 'playing';
+    }
+    if (this.game && this.game.hud && this.game.hud.showToast) {
+      this.game.hud.showToast('Partida iniciada por el anfitrión.', false, 2.2);
+    }
+  }
+
+  renderMpWaitingRoom() {
+    const online = this.game && this.game.online;
+    if (!online) return;
+    const isHost = online.isHost();
+    const codeEl = vfEl('mp-waiting-code');
+    if (codeEl) codeEl.textContent = online.roomCode || 'SALA';
+    const statusEl = vfEl('mp-waiting-status');
+    if (statusEl) {
+      statusEl.textContent = isHost
+        ? 'Eres el anfitrión · Asigna equipos, prohíbe armas e inicia la partida'
+        : 'Esperando a que el anfitrión inicie la partida';
+    }
+    const startBtn = vfEl('btn-mp-host-start');
+    if (startBtn) startBtn.hidden = !isHost;
+
+    const rosterEl = vfEl('mp-waiting-roster');
+    if (rosterEl) {
+      rosterEl.textContent = '';
+      const roster = online.getRoster();
+      if (!roster.length) {
+        const empty = document.createElement('div');
+        empty.className = 'mp-waiting-status';
+        empty.textContent = 'Conectando jugadores...';
+        rosterEl.appendChild(empty);
+      } else {
+        roster.forEach((p) => {
+          const row = document.createElement('div');
+          row.className = 'roster-row';
+
+          const left = document.createElement('div');
+          left.className = 'roster-row-left';
+          const dot = document.createElement('span');
+          dot.className = 'roster-team-dot' + (p.team === 1 ? ' team-red' : '');
+          const nameEl = document.createElement('span');
+          nameEl.className = 'roster-name';
+          nameEl.textContent = p.name + (p.isSelf ? ' (Tú)' : '');
+          left.append(dot, nameEl);
+          if (p.isHost) {
+            const b = document.createElement('span');
+            b.className = 'roster-badge';
+            b.textContent = 'ANFITRIÓN';
+            left.appendChild(b);
+          }
+
+          const acts = document.createElement('div');
+          acts.className = 'roster-actions';
+          if (isHost) {
+            const teamBtn = document.createElement('button');
+            teamBtn.type = 'button';
+            teamBtn.className = 'roster-btn ' + (p.team === 1 ? 'is-red' : 'is-blue');
+            teamBtn.textContent = p.team === 1 ? 'EQUIPO B' : 'EQUIPO A';
+            teamBtn.addEventListener('click', () => {
+              online.assignPlayerTeam(p.pid, p.team === 1 ? 0 : 1);
+            });
+            acts.appendChild(teamBtn);
+
+            if (!p.isSelf) {
+              const kickBtn = document.createElement('button');
+              kickBtn.type = 'button';
+              kickBtn.className = 'roster-btn is-kick';
+              kickBtn.textContent = 'EXPULSAR';
+              kickBtn.addEventListener('click', () => online.kickPlayer(p.pid));
+              acts.appendChild(kickBtn);
+            }
+          } else {
+            const teamLbl = document.createElement('span');
+            teamLbl.className = 'roster-badge';
+            teamLbl.textContent = p.team === 1 ? 'EQUIPO B' : 'EQUIPO A';
+            acts.appendChild(teamLbl);
+          }
+
+          row.append(left, acts);
+          rosterEl.appendChild(row);
+        });
+      }
+    }
+
+    const bansEl = vfEl('mp-waiting-bans');
+    if (bansEl) {
+      bansEl.textContent = '';
+      const specs = Array.isArray(WEAPON_SPECS) ? WEAPON_SPECS : [];
+      specs.forEach((sp, idx) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        const banned = online.isWeaponBanned(idx);
+        chip.className = 'ban-weapon-chip' + (banned ? ' is-banned' : '');
+        chip.disabled = !isHost;
+        chip.textContent = banned ? `${sp.id} (PROHIBIDA)` : sp.id;
+        if (isHost) {
+          chip.addEventListener('click', () => online.toggleBannedWeapon(idx));
+        }
+        bansEl.appendChild(chip);
+      });
+    }
+  }
+
+  renderPauseOnlineRoster() {
+    const card = vfEl('pause-online-roster');
+    const listEl = vfEl('pause-roster-list');
+    const codeEl = vfEl('pause-roster-code');
+    if (!card || !listEl) return;
+    const online = this.game && this.game.online;
+    const isOnline = Boolean(this.game && this.game.match && this.game.match.isOnline && online && online.status === 'connected');
+    card.hidden = !isOnline;
+    if (!isOnline) return;
+
+    if (codeEl) codeEl.textContent = online.roomCode || 'ONLINE';
+    listEl.textContent = '';
+    const isHost = online.isHost();
+    const roster = online.getRoster();
+    if (!roster.length) {
+      const empty = document.createElement('div');
+      empty.className = 'mp-waiting-status';
+      empty.textContent = 'Sin jugadores activos.';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    roster.forEach((p) => {
+      const row = document.createElement('div');
+      row.className = 'roster-row';
+
+      const left = document.createElement('div');
+      left.className = 'roster-row-left';
+      const dot = document.createElement('span');
+      dot.className = 'roster-team-dot' + (p.team === 1 ? ' team-red' : '');
+      const nameEl = document.createElement('span');
+      nameEl.className = 'roster-name';
+      nameEl.textContent = p.name + (p.isSelf ? ' (Tú)' : '');
+      left.append(dot, nameEl);
+      if (p.isHost) {
+        const b = document.createElement('span');
+        b.className = 'roster-badge';
+        b.textContent = 'ANFITRIÓN';
+        left.appendChild(b);
+      }
+
+      row.appendChild(left);
+      if (isHost && !p.isSelf) {
+        const acts = document.createElement('div');
+        acts.className = 'roster-actions';
+        const kickBtn = document.createElement('button');
+        kickBtn.type = 'button';
+        kickBtn.className = 'roster-btn is-kick';
+        kickBtn.textContent = 'EXPULSAR';
+        kickBtn.addEventListener('click', () => online.kickPlayer(p.pid));
+        acts.appendChild(kickBtn);
+        row.appendChild(acts);
+      }
+      listEl.appendChild(row);
+    });
   }
 
   openMultiplayerLobby(opts = {}) {
