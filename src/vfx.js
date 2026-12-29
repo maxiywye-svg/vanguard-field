@@ -184,6 +184,45 @@ export class VFXManager {
     this.scene.add(this._frostMesh);
     this._frostCursor = 0;
 
+    // 8. Polvo y escombros de impacto de bala en paredes/superficies (2 draw calls pooled, cero GC)
+    this.maxImpactDust = 72;
+    const dustGeo = new THREE.PlaneGeometry(0.32, 0.32);
+    const dustMat = new THREE.MeshBasicMaterial({
+      map: smokeTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    this._impactDustMesh = new THREE.InstancedMesh(dustGeo, dustMat, this.maxImpactDust);
+    this._impactDustMesh.frustumCulled = false;
+    this._impactDustMesh.count = 0;
+    this._impactDusts = new Array(this.maxImpactDust);
+    const initDustCol = new THREE.Color(0xd8ccb8);
+    for (let i = 0; i < this.maxImpactDust; i++) {
+      this._impactDusts[i] = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rot: 0, vrot: 0, scale: 0.5, grow: 2.2, life: 0, maxLife: 0.55, color: 0xd8ccb8 };
+      this._impactDustMesh.setColorAt(i, initDustCol);
+    }
+    if (this._impactDustMesh.instanceColor) this._impactDustMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this._impactDustMesh);
+    this._impactDustCursor = 0;
+
+    this.maxImpactDebris = 64;
+    const debrisGeo = new THREE.TetrahedronGeometry(0.044, 0);
+    const debrisMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this._impactDebrisMesh = new THREE.InstancedMesh(debrisGeo, debrisMat, this.maxImpactDebris);
+    this._impactDebrisMesh.frustumCulled = false;
+    this._impactDebrisMesh.count = 0;
+    this._impactDebris = new Array(this.maxImpactDebris);
+    for (let i = 0; i < this.maxImpactDebris; i++) {
+      this._impactDebris[i] = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, rvx: 0, rvy: 0, life: 0, maxLife: 0.55, scale: 1, color: 0xbcb29f };
+      this._impactDebrisMesh.setColorAt(i, initDustCol);
+    }
+    if (this._impactDebrisMesh.instanceColor) this._impactDebrisMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this._impactDebrisMesh);
+    this._impactDebrisCursor = 0;
+
     // Temporales pre-alocados (cero GC)
     this._dummyMat = new THREE.Matrix4();
     this._tmpPos = new THREE.Vector3();
@@ -203,6 +242,8 @@ export class VFXManager {
     this._shellsActive = false;
     this._smokesActive = false;
     this._frostsActive = false;
+    this._impactDustActive = false;
+    this._impactDebrisActive = false;
   }
 
   setDynamicLights(enabled) {
@@ -247,8 +288,8 @@ export class VFXManager {
     this._tracersActive = true;
   }
 
-  spawnImpact(pos, isFlesh = false, scale = 1, normal = null) {
-    const count = Math.max(2, Math.round(5 * scale));
+  spawnImpact(pos, isFlesh = false, scale = 1, normal = null, surface = 'concrete') {
+    const count = Math.max(2, Math.round((surface === 'metal' ? 7 : 5) * scale));
     const pool = isFlesh ? this._hitSparks : this._wallSparks;
     let cur = isFlesh ? this._hitCursor : this._wallCursor;
     const n = this.maxSparks;
@@ -260,14 +301,80 @@ export class VFXManager {
       const s = pool[cur];
       cur = (cur + 1) % n;
       s.x = pos.x; s.y = pos.y; s.z = pos.z;
-      s.vx = (Math.random() - 0.5) * 5.2 + nx * 2.8;
-      s.vy = 1.2 + Math.random() * 3.4 + ny * 1.4;
-      s.vz = (Math.random() - 0.5) * 5.2 + nz * 2.8;
-      s.life = 0.28 + Math.random() * 0.12;
+      const spread = surface === 'metal' ? 6.4 : 4.8;
+      s.vx = (Math.random() - 0.5) * spread + nx * 3.1;
+      s.vy = 1.2 + Math.random() * 3.4 + ny * 1.6;
+      s.vz = (Math.random() - 0.5) * spread + nz * 3.1;
+      s.life = 0.24 + Math.random() * 0.14;
       s.maxLife = s.life;
     }
     if (isFlesh) { this._hitCursor = cur; this._hitSparksActive = true; }
     else { this._wallCursor = cur; this._wallSparksActive = true; }
+
+    // Polvo y escombros visibles al impactar contra paredes, obstáculos o suelo
+    if (!isFlesh) {
+      let dustCol = 0xd8ccb8;
+      let debrisCol = 0xb5aa96;
+      if (surface === 'metal') {
+        dustCol = 0xc2cbd4;
+        debrisCol = 0xffcf6e;
+      } else if (surface === 'wood') {
+        dustCol = 0xcba16b;
+        debrisCol = 0x996b38;
+      } else if (surface === 'sand') {
+        dustCol = 0xdcc292;
+        debrisCol = 0xb89a64;
+      }
+
+      const dustCount = Math.max(2, Math.round(4 * Math.max(0.5, scale)));
+      let dCur = this._impactDustCursor;
+      const dMax = this.maxImpactDust;
+      for (let i = 0; i < dustCount; i++) {
+        const d = this._impactDusts[dCur];
+        dCur = (dCur + 1) % dMax;
+        const kick = 0.8 + Math.random() * 1.9;
+        d.x = pos.x + nx * (0.06 + i * 0.03) + (Math.random() - 0.5) * 0.08;
+        d.y = pos.y + ny * (0.06 + i * 0.03) + (Math.random() - 0.5) * 0.08;
+        d.z = pos.z + nz * (0.06 + i * 0.03) + (Math.random() - 0.5) * 0.08;
+        d.vx = nx * kick + (Math.random() - 0.5) * 1.45;
+        d.vy = ny * kick + 0.35 + Math.random() * 1.15;
+        d.vz = nz * kick + (Math.random() - 0.5) * 1.45;
+        d.rot = Math.random() * Math.PI * 2;
+        d.vrot = (Math.random() - 0.5) * 3.2;
+        d.scale = (0.48 + Math.random() * 0.42) * Math.max(0.65, scale);
+        d.grow = (2.1 + Math.random() * 1.3) * Math.max(0.65, scale);
+        d.life = 0.42 + Math.random() * 0.28;
+        d.maxLife = d.life;
+        d.color = dustCol;
+      }
+      this._impactDustCursor = dCur;
+      this._impactDustActive = true;
+
+      const debCount = Math.max(2, Math.round(5 * Math.max(0.5, scale)));
+      let cCur = this._impactDebrisCursor;
+      const cMax = this.maxImpactDebris;
+      for (let i = 0; i < debCount; i++) {
+        const c = this._impactDebris[cCur];
+        cCur = (cCur + 1) % cMax;
+        const burst = 1.6 + Math.random() * 3.2;
+        c.x = pos.x + nx * 0.04;
+        c.y = pos.y + ny * 0.04;
+        c.z = pos.z + nz * 0.04;
+        c.vx = nx * burst + (Math.random() - 0.5) * 3.6;
+        c.vy = ny * (burst * 0.7) + 1.4 + Math.random() * 2.8;
+        c.vz = nz * burst + (Math.random() - 0.5) * 3.6;
+        c.rx = Math.random() * Math.PI;
+        c.ry = Math.random() * Math.PI;
+        c.rvx = (Math.random() - 0.5) * 18;
+        c.rvy = (Math.random() - 0.5) * 18;
+        c.life = 0.40 + Math.random() * 0.28;
+        c.maxLife = c.life;
+        c.scale = (0.65 + Math.random() * 0.85) * Math.min(1.4, Math.max(0.6, scale));
+        c.color = debrisCol;
+      }
+      this._impactDebrisCursor = cCur;
+      this._impactDebrisActive = true;
+    }
 
     // Decal de impacto de bala en superficies solidas
     if (!isFlesh && normal) {
@@ -286,8 +393,6 @@ export class VFXManager {
       if (this._decalCount < this.maxDecals) this._decalCount++;
       this._decalMesh.count = this._decalCount;
       this._decalMesh.instanceMatrix.needsUpdate = true;
-
-      if (Math.random() < 0.65) this.spawnSmoke(pos, 0.7 * scale);
     }
   }
 
@@ -635,6 +740,90 @@ export class VFXManager {
         this._frostMesh.instanceMatrix.needsUpdate = true;
       } else {
         this._frostsActive = false;
+      }
+    }
+
+    // Polvo de impacto en paredes/superficies (billboard expandiéndose con arrastre)
+    if (this._impactDustMesh && this._impactDustActive) {
+      let dActive = 0;
+      const drag = Math.max(0.15, 1 - 3.6 * dt);
+      for (let i = 0; i < this.maxImpactDust; i++) {
+        const d = this._impactDusts[i];
+        if (d.life <= 0) continue;
+        d.life -= dt;
+        if (d.life <= 0) { d.life = 0; continue; }
+        d.vx *= drag;
+        d.vz *= drag;
+        d.vy = d.vy * drag + 0.18 * dt;
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        d.z += d.vz * dt;
+        d.rot += d.vrot * dt;
+        d.scale += d.grow * dt;
+        const f = d.life / d.maxLife;
+        const fade = Math.min(1, f / 0.35);
+        const sc = d.scale * fade;
+        this._tmpPos.set(d.x, d.y, d.z);
+        if (camera && camera.quaternion) {
+          this._tmpEuler.set(0, 0, d.rot);
+          this._tmpQuat2.setFromEuler(this._tmpEuler);
+          this._tmpQuat.copy(camera.quaternion).multiply(this._tmpQuat2);
+        } else {
+          this._tmpQuat.identity();
+        }
+        this._tmpScale.set(sc, sc, sc);
+        this._dummyMat.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
+        this._impactDustMesh.setMatrixAt(dActive, this._dummyMat);
+        this._tmpColor.setHex(d.color);
+        this._impactDustMesh.setColorAt(dActive, this._tmpColor);
+        dActive++;
+      }
+      this._impactDustMesh.count = dActive;
+      if (dActive > 0) {
+        this._impactDustMesh.instanceMatrix.needsUpdate = true;
+        if (this._impactDustMesh.instanceColor) this._impactDustMesh.instanceColor.needsUpdate = true;
+      } else {
+        this._impactDustActive = false;
+      }
+    }
+
+    // Escombros / astillas de impacto con gravedad, rotación y rebote
+    if (this._impactDebrisMesh && this._impactDebrisActive) {
+      let cActive = 0;
+      for (let i = 0; i < this.maxImpactDebris; i++) {
+        const c = this._impactDebris[i];
+        if (c.life <= 0) continue;
+        c.life -= dt;
+        if (c.life <= 0) { c.life = 0; continue; }
+        c.vy -= 15.5 * dt;
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+        c.z += c.vz * dt;
+        if (c.y < 0.025) {
+          c.y = 0.025;
+          c.vy = Math.abs(c.vy) * 0.34;
+          c.vx *= 0.65;
+          c.vz *= 0.65;
+        }
+        c.rx += c.rvx * dt;
+        c.ry += c.rvy * dt;
+        const sc = c.scale * Math.max(0.15, c.life / c.maxLife);
+        this._tmpPos.set(c.x, c.y, c.z);
+        this._tmpEuler.set(c.rx, c.ry, 0);
+        this._tmpQuat.setFromEuler(this._tmpEuler);
+        this._tmpScale.set(sc, sc, sc);
+        this._dummyMat.compose(this._tmpPos, this._tmpQuat, this._tmpScale);
+        this._impactDebrisMesh.setMatrixAt(cActive, this._dummyMat);
+        this._tmpColor.setHex(c.color);
+        this._impactDebrisMesh.setColorAt(cActive, this._tmpColor);
+        cActive++;
+      }
+      this._impactDebrisMesh.count = cActive;
+      if (cActive > 0) {
+        this._impactDebrisMesh.instanceMatrix.needsUpdate = true;
+        if (this._impactDebrisMesh.instanceColor) this._impactDebrisMesh.instanceColor.needsUpdate = true;
+      } else {
+        this._impactDebrisActive = false;
       }
     }
 

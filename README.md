@@ -2,7 +2,7 @@
 
 **Desarrollado por MaxiDev**
 
-**Versión actual:** `v7.4`  
+**Versión actual:** `v7.5`  
 **Jugar en web:** https://juego-de-guerra.vercel.app
 
 ## Descripción
@@ -11,10 +11,34 @@ Vanguard Field es un shooter táctico en primera persona (FPS) en 3D construido 
 
 ### Características principales
 - **Modos de juego:** Combate por Equipos (TDM al mejor de 5 rondas), Todos contra Todos (FFA), Modo Administrador (pruebas y construcción) y Multijugador Online PvP.
-- **11 mapas tácticos 3D:** Polvo, Estación Polar, Refinería, Templo, Metro, Puerto, Oasis, Búnker, Mercado, Estadio y Volcán.
+- **11 mapas tácticos 3D diurnos:** Polvo, Estación Polar, Refinería, Templo, Metro, Puerto, Oasis, Búnker, Mercado, Estadio y Volcán.
 - **Arsenal y personalización:** 9 armas tácticas con miras 3D, selector de 2 armas al inicio, skins desbloqueables con monedas, granadas con mecánico de "cooking" (fragmentación, humo y Molotov) y controles táctiles/PC configurables (ADS+FIRE, eje invertido, 3 niveles de autoapuntado).
 - **Sistema social y multijugador:** Inicio de sesión, lista de amigos, solicitudes de amistad, invitaciones directas a salas, modo espectador y chat en partida.
 - **Arquitectura optimizada:** Física y servidor autoritativo compilados en Rust/WASM, conexiones seguras HTTPS/WSS y recursos cargados de forma modular.
+
+---
+
+## Novedades de la versión v7.5
+
+### 1. Reconstrucción completa de 4 mapas tácticos (3 carriles + tensión CQB)
+Se eliminaron las estructuras viejas y los modelos dispersos de la versión anterior y se reconstruyeron desde cero los 4 mapas con arquitectura coherente, suelos diferenciados por zona, perímetros cerrados herméticos (11 m de altura sin huecos de escape) y distribución táctica de cobertura para combate tenso por frente y flancos:
+- **Refinería (`de_fabrica`):** casa de calderas central con 4 accesos y pilar rompe-líneas, zona de tanques en Site B (tanques horizontales, jaulas de propano, IBCs), muelle de carga elevado con rampas y almacén en Site A, y protecciones de spawn con 3 salidas.
+- **Puerto (`de_puerto`):** canal central cercado con barreras de seguridad (sin caídas al agua) cruzado por 4 puentes tácticos con cobertura, laberinto de contenedores en Site A, aduana portuaria con 4 puertas en Site B, y bitas/defensas alineadas al borde del muelle.
+- **Metro (`de_neblina`):** estación abierta diurna con dos vagones escalonados sobre las vías centrales, cruce medio, vestíbulos de acceso con molinetes y tótems de pago, andén comercial en Site A y boletería en Site B.
+- **Búnker (`de_bunker`):** complejo militar blindado a cielo abierto con núcleo central de mando, controles con marcos blindados y barreras de púas, ala de servidores en Site B y plataforma de silo de misil con pasarela elevada en Site A.
+
+### 2. Iluminación diurna en los 11 mapas
+Se actualizaron todos los temas atmosféricos en `GraphicsManager` (`dusk`, `metro`, `bunker`, `neon`, `volcano` además de `desert`, `arctic`, `jungle`, `noon`) para que **todos los mapas** cuenten con cielos diurnos claros, niebla atmosférica legible y luz solar direccional nítida.
+
+### 3. Optimización de modelos 3D y navegación sincronizada
+- **Caché de prototipos VRAM:** los modelos 3D de obstáculos (`src/obstacles/`) se instancian una sola vez por tipo y se clonan compartiendo geometrías, materiales y texturas procedurales.
+- **Optimización móvil:** desactivación de `bumpMap` y `castShadow` en dispositivos táctiles/gama baja, matrices estáticas (`matrixAutoUpdate = false`), registro en el minimapa/radar y superficies bajas caminables.
+- **Compatibilidad Online:** límites jugables (`±58.2 m`) y spawns sincronizados con el servidor autoritativo Rust (`vf-mp-core`).
+
+### 4. Partículas de impacto de bala por superficie (polvo, escombros y chispas)
+Se incorporaron dos nuevos sistemas instanciados pooled en `VFXManager`:
+- **Nubes direccionales de polvo:** al impactar en paredes, concreto, arena, madera o metal, salta una ráfaga de polvo orientada según la normal real en espacio mundo de la superficie golpeada.
+- **Escombros y astillas con física:** fragmentos rotatorios con gravedad y rebote teñidos según el material (polvo de concreto, chispas doradas en metal, astillas en madera y arena).
 
 ---
 

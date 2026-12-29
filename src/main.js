@@ -533,11 +533,13 @@ const Game = {
   _classifyImpactSurface(mesh) {
     if (!mesh) return 'concrete';
     const ud = mesh.userData || {};
-    if (ud.surface === 'metal' || ud.surface === 'wood' || ud.surface === 'concrete') return ud.surface;
+    if (ud.impactSurface) return ud.impactSurface;
+    if (ud.surface === 'metal' || ud.surface === 'wood' || ud.surface === 'concrete' || ud.surface === 'sand') return ud.surface;
     if (ud.isCrate || ud.isWood) return 'wood';
     const name = String(mesh.name || (mesh.parent && mesh.parent.name) || '').toLowerCase();
     if (name.includes('crate') || name.includes('wood') || name.includes('madera') || name.includes('caja')) return 'wood';
     if (name.includes('metal') || name.includes('car') || name.includes('auto') || name.includes('veh') || name.includes('container') || name.includes('barrel') || name.includes('door')) return 'metal';
+    if (name.includes('sand') || name.includes('dirt')) return 'sand';
     const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     if (mat && typeof mat.metalness === 'number' && mat.metalness >= 0.42) return 'metal';
     return 'concrete';
@@ -620,12 +622,18 @@ const Game = {
         }
       } else if (_wallHits.length) {
         const wHit = _wallHits[0];
-        const nrm = wHit.face ? wHit.face.normal : null;
-        this.vfx.spawnImpact(wHit.point, false, this.gfx.vfxScale, nrm);
+        const surf = this._classifyImpactSurface(wHit.object);
+        let nrm = null;
+        if (wHit.face && wHit.face.normal) {
+          nrm = wHit.face.normal.clone();
+          if (wHit.object && wHit.object.matrixWorld) {
+            nrm.transformDirection(wHit.object.matrixWorld).normalize();
+          }
+        }
+        this.vfx.spawnImpact(wHit.point, false, this.gfx.vfxScale, nrm, surf);
         this.vfx.spawnTracer(tmpStart, wHit.point, 0xf4cf84);
         if (!wallSoundPlayed && this.audio && this.audio.playImpact) {
           wallSoundPlayed = true;
-          const surf = this._classifyImpactSurface(wHit.object);
           this.audio.playImpact(surf, wHit.point, { volume: 0.72, ricochet: Math.random() < 0.42 });
         }
         if (this.squadDirector && this.squadDirector.recordSuppression) {
