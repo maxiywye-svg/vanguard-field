@@ -1,9 +1,10 @@
 /**
- * Servicio Social y de Cuentas (Firebase Auth + Cloud Firestore)
- * - No contiene claves ni datos sensibles en el codigo fuente.
- * - Obtiene configuracion publica desde /api/firebase-config cuando esta activa.
- * - Si la nube no esta configurada todavia, ofrece un modo local funcional
- *   para gestionar nombre, ID, solicitudes e invitaciones en pruebas locales.
+ * Servicio Social y de Cuentas (100% Cloudflare Durable Objects SQLite + Verificación de Correo)
+ * - Toda la base de datos social (perfiles, nombres únicos, códigos VF-XXXXXX, amigos,
+ *   solicitudes, invitaciones a sala y presencia en vivo) corre exclusivamente en Cloudflare SQLite.
+ * - No carga ni usa Cloud Firestore (ahorra ~350 KB de descarga y elimina límites de Firestore).
+ * - Usa verificación criptográfica RS256 + sesiones firmadas HMAC-SHA256 en Cloudflare Workers.
+ * - No contiene claves ni datos sensibles en el código fuente.
  */
 
 const LS_LOCAL_KEY = 'vf_social_local_v1';
@@ -25,15 +26,10 @@ function makeRoomCode() {
 }
 
 function cleanUsername(raw) {
-  const cleaned = String(raw || '')
+  return String(raw || '')
     .trim()
     .replace(/[^A-Za-z0-9_-]/g, '')
     .slice(0, 16);
-  return cleaned;
-}
-
-function sortedPairId(a, b) {
-  return a < b ? `${a}_${b}` : `${b}_${a}`;
 }
 
 export class SocialService {
@@ -41,8 +37,6 @@ export class SocialService {
     this.cloudEnabled = false;
     this._fb = null;
     this._auth = null;
-    this._db = null;
-    this._unsubs = [];
     this._listeners = new Set();
 
     this.user = null;
@@ -53,14 +47,26 @@ export class SocialService {
     this.roomInvites = [];
     this.activeRoom = null;
     this.pendingVerificationEmail = '';
+    this._pendingRegName = '';
     this._cfBase = '';
     this._cfSession = null; // { uid, sandbox, crown, cfToken }
+    this._syncTimer = null;
+    this._syncInFlight = false;
     this._localState = this._loadLocalState();
     this._hydrateFromLocal();
 
     window.addEventListener('beforeunload', () => {
-      if (this.user) {
-        this.setPresence('offline', null);
+      if (this.user && !this.user.isLocal && this._cfBase && this._cfSession && this._cfSession.cfToken) {
+        try {
+          const url = `${this._cfBase}/social/presence?token=${encodeURIComponent(this._cfSession.cfToken)}`;
+          navigator.sendBeacon(url, JSON.stringify({ status: 'offline', currentMatch: null }));
+        } catch { /* ignore */ }
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && this._cfSession && this._cfSession.cfToken) {
+        this._syncFromCloudflare().catch(() => {});
       }
     });
   }
@@ -109,7 +115,37 @@ export class SocialService {
     return this._cfBase;
   }
 
-  async _verifyWithCloudflare(fbUser) {
+  async _cfFetch(path, method = 'GET', bodyObj = null) {
+    const base = await this._getCfBase();
+    const token = this._cfSession && this._cfSession.cfToken ? this._cfSession.cfToken : '';
+    if (!base || !token) return { ok: false, error: 'no_session' };
+    try {
+      const opts = {
+        method,
+        headers: { Authorization: `Bearer ${token}` }
+      };
+      if (bodyObj !== null && method === 'POST') {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(bodyObj);
+      }
+      const res = await fetch(`${base}${path}`, opts);
+      const data = await res.json().catch(() => ({ ok: false }));
+      if (res.status === 401 && this._auth && this._auth.currentUser && this._auth.currentUser.emailVerified) {
+        // Refresh Cloudflare session token once if expired
+        const refreshed = await this._verifyWithCloudflare(this._auth.currentUser);
+        if (refreshed && refreshed.cfToken) {
+          opts.headers.Authorization = `Bearer ${refreshed.cfToken}`;
+          const retry = await fetch(`${base}${path}`, opts);
+          return await retry.json().catch(() => ({ ok: false }));
+        }
+      }
+      return data;
+    } catch {
+      return { ok: false, error: 'network_error' };
+    }
+  }
+
+  async _verifyWithCloudflare(fbUser, preferredName = '') {
     if (!fbUser || !fbUser.emailVerified) {
       this._cfSession = null;
       return null;
@@ -120,14 +156,15 @@ export class SocialService {
       return null;
     }
     try {
+      const existing = this.savedAccounts.find((a) => a.uid === fbUser.uid);
       const idToken = await fbUser.getIdToken(true);
       const res = await fetch(`${base}/auth/session`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           idToken,
-          username: (this.user && this.user.username) || fbUser.displayName || '',
-          friendCode: (this.user && this.user.friendCode) || ''
+          username: preferredName || (this.user && this.user.username) || (existing && existing.username) || fbUser.displayName || '',
+          friendCode: (this.user && this.user.friendCode) || (existing && existing.friendCode) || ''
         })
       });
       if (!res.ok) {
@@ -145,20 +182,66 @@ export class SocialService {
         crown: Boolean(data.crown),
         cfToken: typeof data.cfToken === 'string' ? data.cfToken : ''
       };
-      // Sync migrated profile from Cloudflare if Firestore was unavailable
-      if (data.profile && this.user && this.user.uid === fbUser.uid) {
-        if (data.profile.username && this.user.firestorePending) {
-          this.user.username = data.profile.username;
-        }
-        if (data.profile.friendCode && this.user.firestorePending) {
-          this.user.friendCode = data.profile.friendCode;
-        }
-      }
+      const prof = data.profile || {};
+      this.user = {
+        uid: fbUser.uid,
+        username: prof.username || cleanUsername(preferredName || fbUser.displayName || '') || `Op${fbUser.uid.slice(0, 5)}`,
+        friendCode: prof.friendCode || (existing && existing.friendCode) || makeCode('VF-', 6),
+        email: fbUser.email || '',
+        status: prof.status || 'online',
+        currentMatch: prof.currentMatch || null,
+        isLocal: false
+      };
+      this._upsertSavedAccount(this.user);
       this._emit();
       return this._cfSession;
     } catch {
       this._cfSession = null;
       return null;
+    }
+  }
+
+  async _syncFromCloudflare() {
+    if (this._syncInFlight || !this._cfSession || !this._cfSession.cfToken || document.hidden) return;
+    this._syncInFlight = true;
+    try {
+      const data = await this._cfFetch('/social/sync', 'GET');
+      if (data && data.ok) {
+        if (data.profile && this.user && this.user.uid === data.profile.uid) {
+          this.user.username = data.profile.username || this.user.username;
+          this.user.friendCode = data.profile.friendCode || this.user.friendCode;
+          this.user.status = data.profile.status || this.user.status;
+          this.user.currentMatch = data.profile.currentMatch || null;
+          this._upsertSavedAccount(this.user);
+        }
+        this.friends = Array.isArray(data.friends) ? data.friends : [];
+        this.incomingRequests = Array.isArray(data.incomingRequests) ? data.incomingRequests : [];
+        this.outgoingRequests = Array.isArray(data.outgoingRequests) ? data.outgoingRequests : [];
+        this.roomInvites = Array.isArray(data.roomInvites) ? data.roomInvites : [];
+        this._emit();
+      }
+    } finally {
+      this._syncInFlight = false;
+    }
+  }
+
+  _startCloudSyncLoop() {
+    this._stopCloudSyncLoop();
+    const tick = () => {
+      if (!this._cfSession || !this._cfSession.cfToken) return;
+      const socialEl = document.getElementById('social-screen');
+      const isSocialOpen = Boolean(socialEl && !socialEl.hidden);
+      const nextMs = isSocialOpen ? 5000 : 15000;
+      this._syncFromCloudflare().catch(() => {});
+      this._syncTimer = setTimeout(tick, nextMs);
+    };
+    this._syncTimer = setTimeout(tick, 1200);
+  }
+
+  _stopCloudSyncLoop() {
+    if (this._syncTimer) {
+      clearTimeout(this._syncTimer);
+      this._syncTimer = null;
     }
   }
 
@@ -168,7 +251,6 @@ export class SocialService {
       if (!raw) return [];
       const arr = JSON.parse(raw);
       if (!Array.isArray(arr)) return [];
-      // Strictly keep display metadata only (never passwords or tokens)
       return arr
         .filter((a) => a && typeof a.uid === 'string' && typeof a.username === 'string')
         .map((a) => ({
@@ -285,34 +367,33 @@ export class SocialService {
 
   async init() {
     try {
-      const res = await fetch('/api/firebase-config', { cache: 'no-store' });
-      if (!res.ok) {
+      const [cfgRes, cfBase] = await Promise.all([
+        fetch('/api/firebase-config', { cache: 'no-store' }),
+        this._getCfBase()
+      ]);
+      if (!cfgRes.ok || !cfBase) {
         this._emit();
         return;
       }
-      const data = await res.json();
+      const data = await cfgRes.json();
       if (!data || !data.configured || !data.config) {
         this._emit();
         return;
       }
 
-      const [appMod, authMod, fsMod] = await Promise.all([
+      // Lightweight auth-only import (ZERO Firestore SDK downloaded!)
+      const [appMod, authMod] = await Promise.all([
         import('https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js'),
-        import('https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js'),
-        import('https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js')
+        import('https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js')
       ]);
 
       const app = appMod.initializeApp(data.config);
       this._auth = authMod.getAuth(app);
-      this._db = fsMod.getFirestore(app, data.databaseId || 'default');
-      this._fb = { appMod, authMod, fsMod };
-      this._firestoreDown = false;
-      this._profilePromise = null;
-      this._pendingRegName = '';
+      this._fb = { appMod, authMod };
       this.cloudEnabled = true;
 
       authMod.onAuthStateChanged(this._auth, async (fbUser) => {
-        this._clearCloudListeners();
+        this._stopCloudSyncLoop();
         this._cfSession = null;
         if (!fbUser) {
           this.user = null;
@@ -339,10 +420,10 @@ export class SocialService {
         this.pendingVerificationEmail = '';
         const preferred = this._pendingRegName || '';
         this._pendingRegName = '';
-        await this._ensureCloudProfile(fbUser, preferred);
-        await this._verifyWithCloudflare(fbUser);
-        if (!this._firestoreDown) {
-          this._attachCloudListeners(fbUser.uid);
+        const session = await this._verifyWithCloudflare(fbUser, preferred);
+        if (session && session.cfToken) {
+          await this._syncFromCloudflare();
+          this._startCloudSyncLoop();
         }
       });
     } catch {
@@ -352,228 +433,14 @@ export class SocialService {
     this._emit();
   }
 
-  _withTimeout(promise, ms = 4500) {
-    let timer;
-    return Promise.race([
-      promise.finally(() => clearTimeout(timer)),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          const err = new Error('firestore_timeout');
-          err.code = 'firestore/timeout';
-          reject(err);
-        }, ms);
-      })
-    ]);
-  }
-
-  _disableFirestore() {
-    if (this._firestoreDown) return;
-    this._firestoreDown = true;
-    this._clearCloudListeners();
-    if (this._fb && this._fb.fsMod && this._db && typeof this._fb.fsMod.terminate === 'function') {
-      this._fb.fsMod.terminate(this._db).catch(() => {});
-    }
-  }
-
-  _fallbackAuthUser(fbUser, preferredName = '') {
-    const existing = this.savedAccounts.find((a) => a.uid === fbUser.uid);
-    const base = cleanUsername(preferredName || (existing && existing.username) || fbUser.displayName || (fbUser.email || '').split('@')[0] || '') || `Op${fbUser.uid.slice(0, 5)}`;
-    const username = USERNAME_RE.test(base) ? base : `Op${fbUser.uid.slice(0, 5)}`;
-    const friendCode = (existing && existing.friendCode) || makeCode('VF-', 6);
-    this.user = {
-      uid: fbUser.uid,
-      username,
-      friendCode,
-      email: fbUser.email || '',
-      status: 'online',
-      currentMatch: null,
-      isLocal: false,
-      firestorePending: true
-    };
-    this._upsertSavedAccount(this.user);
-    this._emit();
-  }
-
-  _clearCloudListeners() {
-    for (const unsub of this._unsubs) {
-      try { unsub(); } catch { /* ignore */ }
-    }
-    this._unsubs.length = 0;
-  }
-
-  async _ensureCloudProfile(fbUser, preferredName = '') {
-    if (this._firestoreDown) {
-      this._fallbackAuthUser(fbUser, preferredName);
-      return;
-    }
-    if (this._profilePromise && this._profileUid === fbUser.uid) {
-      return this._profilePromise;
-    }
-    this._profileUid = fbUser.uid;
-    const run = async () => {
-      const { fsMod } = this._fb;
-      const uRef = fsMod.doc(this._db, 'users', fbUser.uid);
-      try {
-        const snap = await this._withTimeout(fsMod.getDoc(uRef), 4500);
-        if (snap.exists()) {
-          const d = snap.data();
-          this.user = {
-            uid: fbUser.uid,
-            username: d.username || 'Operador',
-            friendCode: d.friendCode || makeCode('VF-', 6),
-            email: fbUser.email || '',
-            status: 'online',
-            currentMatch: null,
-            isLocal: false
-          };
-          this._upsertSavedAccount(this.user);
-          this._emit();
-          fsMod.setDoc(uRef, {
-            status: 'online',
-            currentMatch: null,
-            updatedAt: fsMod.serverTimestamp()
-          }, { merge: true }).catch(() => {});
-        } else {
-          const baseName = cleanUsername(preferredName || fbUser.displayName || '') || `Op${fbUser.uid.slice(0, 5)}`;
-          const username = USERNAME_RE.test(baseName) ? baseName : `Op${Math.random().toString(36).slice(2, 7)}`;
-          const friendCode = makeCode('VF-', 6);
-          const profile = {
-            uid: fbUser.uid,
-            username,
-            usernameLower: username.toLowerCase(),
-            friendCode,
-            status: 'online',
-            currentMatch: null,
-            updatedAt: fsMod.serverTimestamp()
-          };
-          await this._withTimeout(fsMod.setDoc(uRef, profile), 4500);
-          this._withTimeout(fsMod.setDoc(fsMod.doc(this._db, 'friend_codes', friendCode), {
-            uid: fbUser.uid,
-            username,
-            updatedAt: fsMod.serverTimestamp()
-          }), 3500).catch(() => {});
-          this._withTimeout(fsMod.setDoc(fsMod.doc(this._db, 'usernames', username.toLowerCase()), {
-            uid: fbUser.uid,
-            username,
-            friendCode,
-            updatedAt: fsMod.serverTimestamp()
-          }), 3500).catch(() => {});
-          this.user = {
-            uid: fbUser.uid,
-            username,
-            friendCode,
-            email: fbUser.email || '',
-            status: 'online',
-            currentMatch: null,
-            isLocal: false
-          };
-          this._upsertSavedAccount(this.user);
-          this._emit();
-        }
-      } catch (err) {
-        const code = String((err && err.code) || '');
-        if (code === 'firestore/timeout' || code === 'not-found' || code === 'unavailable' || code === 'permission-denied') {
-          this._disableFirestore();
-        }
-        this._fallbackAuthUser(fbUser, preferredName);
-      }
-    };
-    this._profilePromise = run().finally(() => { this._profilePromise = null; });
-    return this._profilePromise;
-  }
-
-  _attachCloudListeners(uid) {
-    const { fsMod } = this._fb;
-
-    // Incoming pending friend requests
-    const qIn = fsMod.query(
-      fsMod.collection(this._db, 'friend_requests'),
-      fsMod.where('toUid', '==', uid),
-      fsMod.where('status', '==', 'pending')
-    );
-    this._unsubs.push(fsMod.onSnapshot(qIn, (snap) => {
-      this.incomingRequests = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
-      this._emit();
-    }, () => {}));
-
-    // Outgoing pending friend requests
-    const qOut = fsMod.query(
-      fsMod.collection(this._db, 'friend_requests'),
-      fsMod.where('fromUid', '==', uid),
-      fsMod.where('status', '==', 'pending')
-    );
-    this._unsubs.push(fsMod.onSnapshot(qOut, (snap) => {
-      this.outgoingRequests = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
-      this._emit();
-    }, () => {}));
-
-    // Incoming room invites
-    const qInv = fsMod.query(
-      fsMod.collection(this._db, 'room_invites'),
-      fsMod.where('toUid', '==', uid),
-      fsMod.where('status', '==', 'pending')
-    );
-    this._unsubs.push(fsMod.onSnapshot(qInv, (snap) => {
-      this.roomInvites = snap.docs.map((d) => Object.assign({ id: d.id }, d.data()));
-      this._emit();
-    }, () => {}));
-
-    // Friendships + live friend presence subscriptions
-    const friendUnsubs = new Map();
-    const qFr = fsMod.query(
-      fsMod.collection(this._db, 'friendships'),
-      fsMod.where('members', 'array-contains', uid)
-    );
-    const frMap = new Map();
-    this._unsubs.push(fsMod.onSnapshot(qFr, (snap) => {
-      const activeIds = new Set();
-      snap.docs.forEach((docSnap) => {
-        const members = (docSnap.data() && docSnap.data().members) || [];
-        const otherUid = members.find((m) => m !== uid);
-        if (!otherUid) return;
-        activeIds.add(otherUid);
-        if (!friendUnsubs.has(otherUid)) {
-          const uRef = fsMod.doc(this._db, 'users', otherUid);
-          const uUnsub = fsMod.onSnapshot(uRef, (us) => {
-            if (!us.exists()) return;
-            const ud = us.data();
-            frMap.set(otherUid, {
-              uid: otherUid,
-              username: ud.username || 'Operador',
-              friendCode: ud.friendCode || '',
-              status: ud.status || 'offline',
-              currentMatch: ud.currentMatch || null
-            });
-            this.friends = Array.from(frMap.values());
-            this._emit();
-          }, () => {});
-          friendUnsubs.set(otherUid, uUnsub);
-        }
-      });
-      for (const [fUid, uUnsub] of friendUnsubs.entries()) {
-        if (!activeIds.has(fUid)) {
-          try { uUnsub(); } catch { /* ignore */ }
-          friendUnsubs.delete(fUid);
-          frMap.delete(fUid);
-        }
-      }
-      this.friends = Array.from(frMap.values());
-      this._emit();
-    }, () => {}));
-    this._unsubs.push(() => {
-      friendUnsubs.forEach((fn) => { try { fn(); } catch { /* ignore */ } });
-      friendUnsubs.clear();
-    });
-  }
-
   _mapAuthError(err, isSignup = false) {
     const code = String((err && err.code) || '');
     if (code === 'auth/email-already-in-use') return 'Ese correo ya está registrado. Usa INICIAR SESIÓN.';
     if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') return 'Correo o contraseña incorrectos.';
     if (code === 'auth/invalid-email') return 'El formato del correo no es válido.';
     if (code === 'auth/weak-password') return 'La contraseña debe tener al menos 6 caracteres.';
-    if (code === 'auth/operation-not-allowed') return 'Activa Correo/Contraseña en Firebase Authentication.';
-    if (code === 'auth/unauthorized-domain') return 'Este dominio no está autorizado en Firebase.';
+    if (code === 'auth/operation-not-allowed') return 'El registro por correo no está habilitado.';
+    if (code === 'auth/unauthorized-domain') return 'Este dominio no está autorizado.';
     if (code === 'auth/too-many-requests') return 'Demasiados intentos. Espera un momento e intenta de nuevo.';
     if (code === 'auth/network-request-failed') return 'Error de red. Revisa tu conexión.';
     return isSignup ? 'No se pudo crear la cuenta. Revisa tus datos.' : 'No se pudo iniciar sesión. Verifica tus datos.';
@@ -585,7 +452,6 @@ export class SocialService {
     if (!cleanEmail || !cleanPass) {
       return { ok: false, message: 'Completa correo y contraseña.' };
     }
-    // Block fake local email logins when cloud verification is unavailable
     if (!this.cloudEnabled) {
       return { ok: false, message: 'El inicio de sesión requiere conexión al servidor de verificación de correo.' };
     }
@@ -604,8 +470,11 @@ export class SocialService {
         };
       }
       this.pendingVerificationEmail = '';
-      await this._ensureCloudProfile(cred.user);
-      await this._verifyWithCloudflare(cred.user);
+      const session = await this._verifyWithCloudflare(cred.user);
+      if (session && session.cfToken) {
+        await this._syncFromCloudflare();
+        this._startCloudSyncLoop();
+      }
       return { ok: true, message: 'Sesión iniciada.' };
     } catch (err) {
       return { ok: false, message: this._mapAuthError(err, false) };
@@ -679,10 +548,10 @@ export class SocialService {
       this.pendingVerificationEmail = '';
       const preferred = this._pendingRegName || fbUser.displayName || '';
       this._pendingRegName = '';
-      await this._ensureCloudProfile(fbUser, preferred);
-      await this._verifyWithCloudflare(fbUser);
-      if (!this._firestoreDown) {
-        this._attachCloudListeners(fbUser.uid);
+      const session = await this._verifyWithCloudflare(fbUser, preferred);
+      if (session && session.cfToken) {
+        await this._syncFromCloudflare();
+        this._startCloudSyncLoop();
       }
       return { ok: true, message: '¡Correo verificado! Sesión activada.' };
     } catch {
@@ -698,7 +567,7 @@ export class SocialService {
     if (!this.user) {
       return { ok: false, message: 'Primero inicia sesión.' };
     }
-    if (!this.cloudEnabled || this._firestoreDown) {
+    if (!this.cloudEnabled || this.user.isLocal) {
       this.user.username = username;
       if (this._localState && this._localState.user) {
         this._localState.user.username = username;
@@ -706,48 +575,16 @@ export class SocialService {
       }
       this._upsertSavedAccount(this.user);
       this._emit();
-      return {
-        ok: true,
-        message: this._firestoreDown
-          ? `Usuario guardado en este equipo: ${username} (falta crear Firestore)`
-          : `Usuario actualizado: ${username}`
-      };
+      return { ok: true, message: `Usuario actualizado: ${username}` };
     }
-    try {
-      const { fsMod } = this._fb;
-      const lower = username.toLowerCase();
-      const nameRef = fsMod.doc(this._db, 'usernames', lower);
-      const nameSnap = await fsMod.getDoc(nameRef);
-      if (nameSnap.exists() && nameSnap.data().uid !== this.user.uid) {
-        return { ok: false, message: 'Ese nombre ya está en uso.' };
-      }
-      const oldLower = (this.user.username || '').toLowerCase();
-      await fsMod.setDoc(fsMod.doc(this._db, 'users', this.user.uid), {
-        username,
-        usernameLower: lower,
-        updatedAt: fsMod.serverTimestamp()
-      }, { merge: true });
-      await fsMod.setDoc(nameRef, {
-        uid: this.user.uid,
-        username,
-        friendCode: this.user.friendCode,
-        updatedAt: fsMod.serverTimestamp()
-      });
-      if (oldLower && oldLower !== lower) {
-        await fsMod.deleteDoc(fsMod.doc(this._db, 'usernames', oldLower)).catch(() => {});
-      }
-      await fsMod.setDoc(fsMod.doc(this._db, 'friend_codes', this.user.friendCode), {
-        uid: this.user.uid,
-        username,
-        updatedAt: fsMod.serverTimestamp()
-      }, { merge: true });
-      this.user.username = username;
+    const res = await this._cfFetch('/social/username', 'POST', { username });
+    if (res && res.ok) {
+      this.user.username = res.username || username;
       this._upsertSavedAccount(this.user);
       this._emit();
-      return { ok: true, message: `Usuario actualizado: ${username}` };
-    } catch {
-      return { ok: false, message: 'No se pudo actualizar el nombre.' };
+      return { ok: true, message: res.message || `Usuario actualizado: ${username}` };
     }
+    return { ok: false, message: (res && res.message) || 'No se pudo actualizar el nombre.' };
   }
 
   switchAccount(uid) {
@@ -772,10 +609,13 @@ export class SocialService {
   }
 
   async signOut() {
+    this._stopCloudSyncLoop();
+    if (this.cloudEnabled && this._cfSession && this._cfSession.cfToken) {
+      await this.setPresence('offline', null);
+    }
     this._cfSession = null;
     this.pendingVerificationEmail = '';
     if (this.cloudEnabled && this._auth) {
-      await this.setPresence('offline', null);
       await this._fb.authMod.signOut(this._auth).catch(() => {});
     } else {
       const uid = `local_${Math.random().toString(36).slice(2, 10)}`;
@@ -802,11 +642,7 @@ export class SocialService {
     const upper = q.toUpperCase();
     const isCode = FRIEND_CODE_RE.test(upper);
 
-    if (this._firestoreDown) {
-      return { ok: false, message: 'Servicio de amigos no disponible temporalmente.' };
-    }
-
-    if (!this.cloudEnabled) {
+    if (!this.cloudEnabled || this.user.isLocal) {
       if (upper === this.user.friendCode || q.toLowerCase() === this.user.username.toLowerCase()) {
         return { ok: false, message: 'No puedes agregarte a ti mismo.' };
       }
@@ -832,47 +668,17 @@ export class SocialService {
       return { ok: true, message: `Solicitud guardada para ${targetName}.` };
     }
 
-    try {
-      const { fsMod } = this._fb;
-      let target = null;
-      if (isCode) {
-        const snap = await fsMod.getDoc(fsMod.doc(this._db, 'friend_codes', upper));
-        if (snap.exists()) {
-          target = { uid: snap.data().uid, username: snap.data().username, friendCode: upper };
-        }
-      } else {
-        const lower = cleanUsername(q).toLowerCase();
-        const snap = await fsMod.getDoc(fsMod.doc(this._db, 'usernames', lower));
-        if (snap.exists()) {
-          target = { uid: snap.data().uid, username: snap.data().username, friendCode: snap.data().friendCode };
-        }
-      }
-      if (!target) {
-        return { ok: false, message: 'Jugador no encontrado.' };
-      }
-      if (target.uid === this.user.uid) {
-        return { ok: false, message: 'No puedes agregarte a ti mismo.' };
-      }
-      const reqId = `${this.user.uid}_${target.uid}`;
-      await fsMod.setDoc(fsMod.doc(this._db, 'friend_requests', reqId), {
-        fromUid: this.user.uid,
-        fromName: this.user.username,
-        fromCode: this.user.friendCode,
-        toUid: target.uid,
-        toName: target.username,
-        toCode: target.friendCode,
-        status: 'pending',
-        createdAt: fsMod.serverTimestamp()
-      });
-      return { ok: true, message: `Solicitud enviada a ${target.username}.` };
-    } catch {
-      return { ok: false, message: 'No se pudo enviar la solicitud.' };
+    const res = await this._cfFetch('/social/friend-request', 'POST', { query: q });
+    if (res && res.ok) {
+      await this._syncFromCloudflare();
+      return { ok: true, message: res.message || 'Solicitud enviada.' };
     }
+    return { ok: false, message: (res && res.message) || 'No se pudo enviar la solicitud.' };
   }
 
   async respondFriendRequest(reqId, accept) {
     if (!this.user) return { ok: false, message: 'Inicia sesión primero.' };
-    if (!this.cloudEnabled) {
+    if (!this.cloudEnabled || this.user.isLocal) {
       const req = (this._localState.incomingRequests || []).find((r) => r.id === reqId);
       this._localState.incomingRequests = (this._localState.incomingRequests || []).filter((r) => r.id !== reqId);
       if (accept && req) {
@@ -889,64 +695,39 @@ export class SocialService {
       this._emit();
       return { ok: true, message: accept ? 'Amigo agregado.' : 'Solicitud rechazada.' };
     }
-    try {
-      const { fsMod } = this._fb;
-      const req = this.incomingRequests.find((r) => r.id === reqId);
-      if (!req) return { ok: false, message: 'Solicitud no encontrada.' };
-      await fsMod.updateDoc(fsMod.doc(this._db, 'friend_requests', reqId), {
-        status: accept ? 'accepted' : 'declined'
-      });
-      if (accept) {
-        const pair = sortedPairId(this.user.uid, req.fromUid);
-        const members = this.user.uid < req.fromUid
-          ? [this.user.uid, req.fromUid]
-          : [req.fromUid, this.user.uid];
-        await fsMod.setDoc(fsMod.doc(this._db, 'friendships', pair), {
-          members,
-          createdAt: fsMod.serverTimestamp()
-        });
-      }
-      return { ok: true, message: accept ? `${req.fromName} ahora es tu amigo.` : 'Solicitud rechazada.' };
-    } catch {
-      return { ok: false, message: 'No se pudo procesar la solicitud.' };
+    const res = await this._cfFetch('/social/friend-respond', 'POST', { reqId, accept: Boolean(accept) });
+    if (res && res.ok) {
+      await this._syncFromCloudflare();
+      return { ok: true, message: res.message || (accept ? 'Amigo agregado.' : 'Solicitud rechazada.') };
     }
+    return { ok: false, message: (res && res.message) || 'No se pudo procesar la solicitud.' };
   }
 
   async sendRoomInvite(friendUid, roomInfo = {}) {
     if (!this.user) return { ok: false, message: 'Inicia sesión primero.' };
     const roomCode = (roomInfo.roomCode || this.activeRoom || makeRoomCode()).toUpperCase().slice(0, 16);
     this.activeRoom = roomCode;
-    const mapId = String(roomInfo.mapId || 'de_polvo').slice(0, 24);
-    const mapTitle = String(roomInfo.mapTitle || 'Polvo').slice(0, 24);
-    const mode = roomInfo.mode === 'ffa' ? 'ffa' : 'tdm';
+    const payload = {
+      roomCode,
+      mapId: String(roomInfo.mapId || 'de_polvo').slice(0, 24),
+      mapTitle: String(roomInfo.mapTitle || 'Polvo').slice(0, 24),
+      mode: roomInfo.mode === 'ffa' ? 'ffa' : 'tdm'
+    };
 
-    if (!this.cloudEnabled) {
+    if (!this.cloudEnabled || this.user.isLocal) {
       this._emit();
       return { ok: true, roomCode, message: `Invitación preparada para sala ${roomCode}.` };
     }
-    try {
-      const { fsMod } = this._fb;
-      const invId = `${this.user.uid}_${friendUid}_${Date.now()}`;
-      await fsMod.setDoc(fsMod.doc(this._db, 'room_invites', invId), {
-        fromUid: this.user.uid,
-        fromName: this.user.username,
-        toUid: friendUid,
-        roomCode,
-        mapId,
-        mapTitle,
-        mode,
-        status: 'pending',
-        createdAt: fsMod.serverTimestamp()
-      });
-      return { ok: true, roomCode, message: `Invitación enviada (sala ${roomCode}).` };
-    } catch {
-      return { ok: false, message: 'No se pudo enviar la invitación.' };
+    const res = await this._cfFetch('/social/room-invite', 'POST', { friendUid, roomInfo: payload });
+    if (res && res.ok) {
+      return { ok: true, roomCode: res.roomCode || roomCode, message: res.message || `Invitación enviada (sala ${roomCode}).` };
     }
+    return { ok: false, message: (res && res.message) || 'No se pudo enviar la invitación.' };
   }
 
   async respondRoomInvite(inviteId, accept) {
     const inv = this.roomInvites.find((i) => i.id === inviteId);
-    if (!this.cloudEnabled) {
+    if (!this.cloudEnabled || !this.user || this.user.isLocal) {
       this._localState.roomInvites = (this._localState.roomInvites || []).filter((i) => i.id !== inviteId);
       if (accept && inv) this.activeRoom = inv.roomCode;
       this._saveLocalState();
@@ -954,16 +735,14 @@ export class SocialService {
       this._emit();
       return { ok: true, invite: inv };
     }
-    try {
-      const { fsMod } = this._fb;
-      await fsMod.updateDoc(fsMod.doc(this._db, 'room_invites', inviteId), {
-        status: accept ? 'accepted' : 'declined'
-      });
-      if (accept && inv) this.activeRoom = inv.roomCode;
-      return { ok: true, invite: inv };
-    } catch {
-      return { ok: false, message: 'No se pudo actualizar la invitación.' };
+    const res = await this._cfFetch('/social/invite-respond', 'POST', { inviteId, accept: Boolean(accept) });
+    if (res && res.ok) {
+      const target = res.invite || inv;
+      if (accept && target) this.activeRoom = target.roomCode;
+      await this._syncFromCloudflare();
+      return { ok: true, invite: target };
     }
+    return { ok: false, message: (res && res.message) || 'No se pudo actualizar la invitación.' };
   }
 
   async setPresence(status, matchInfo) {
@@ -979,7 +758,7 @@ export class SocialService {
     this.user.status = safeStatus;
     this.user.currentMatch = cleanMatch;
 
-    if (!this.cloudEnabled || this._firestoreDown) {
+    if (!this.cloudEnabled || this.user.isLocal) {
       if (this._localState && this._localState.user) {
         this._localState.user.status = safeStatus;
         this._localState.user.currentMatch = cleanMatch;
@@ -987,13 +766,6 @@ export class SocialService {
       }
       return;
     }
-    try {
-      const { fsMod } = this._fb;
-      await fsMod.setDoc(fsMod.doc(this._db, 'users', this.user.uid), {
-        status: safeStatus,
-        currentMatch: cleanMatch,
-        updatedAt: fsMod.serverTimestamp()
-      }, { merge: true });
-    } catch { /* ignore */ }
+    await this._cfFetch('/social/presence', 'POST', { status: safeStatus, currentMatch: cleanMatch }).catch(() => {});
   }
 }

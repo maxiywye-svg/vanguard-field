@@ -716,7 +716,8 @@ export class HUDManager {
   }
 
   _ensureRadarBase(mapRef) {
-    if (this._radarBase && this._radarBaseMap === mapRef) return this._radarBase;
+    const rVer = (mapRef && mapRef.radarVersion) || 0;
+    if (this._radarBase && this._radarBaseMap === mapRef && this._radarBaseVer === rVer) return this._radarBase;
     const S = 240;
     const half = S * 0.5;
     const scale = 1.02;
@@ -749,6 +750,7 @@ export class HUDManager {
     bctx.fillText('B', half + mB[0] * scale, half + mB[1] * scale);
     this._radarBase = c;
     this._radarBaseMap = mapRef;
+    this._radarBaseVer = rVer;
     return c;
   }
 

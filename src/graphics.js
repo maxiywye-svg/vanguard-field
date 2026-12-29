@@ -15,6 +15,7 @@ export class GraphicsManager {
       vfxScale: 0.35,
       fogDensity: 0.0032,
       shadowInterval: 0,
+      cameraFar: 165,
       toneExposure: 1.14,
       envIntensity: 0.0,
       usePMREM: false,
@@ -29,7 +30,8 @@ export class GraphicsManager {
       shadowType: THREE.PCFShadowMap,
       vfxScale: 0.70,
       fogDensity: 0.0026,
-      shadowInterval: 6,
+      shadowInterval: 8,
+      cameraFar: 190,
       toneExposure: 1.16,
       envIntensity: 0.75,
       usePMREM: true,
@@ -44,7 +46,8 @@ export class GraphicsManager {
       shadowType: THREE.PCFShadowMap,
       vfxScale: 1.0,
       fogDensity: 0.0022,
-      shadowInterval: 4,
+      shadowInterval: 5,
+      cameraFar: 210,
       toneExposure: 1.18,
       envIntensity: 1.0,
       usePMREM: true,
@@ -59,7 +62,8 @@ export class GraphicsManager {
       shadowType: THREE.PCFSoftShadowMap,
       vfxScale: 1.2,
       fogDensity: 0.0019,
-      shadowInterval: 2,
+      shadowInterval: 3,
+      cameraFar: 210,
       toneExposure: 1.22,
       envIntensity: 1.15,
       usePMREM: true,
@@ -499,6 +503,10 @@ export class GraphicsManager {
 
     if (this.skyUniforms && this.skyUniforms.uLowMode) {
       this.skyUniforms.uLowMode.value = preset.skyLow || 0.0;
+    }
+
+    if (this.camera && preset.cameraFar && this.camera.far !== preset.cameraFar) {
+      this.camera.far = preset.cameraFar;
     }
 
     this.onResize();

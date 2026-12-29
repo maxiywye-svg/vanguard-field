@@ -352,6 +352,52 @@ export class MatchRoom extends DurableObject {
           updated_at INTEGER NOT NULL
         )
       `);
+      // Safe idempotent column migrations for Cloudflare Social backend
+      try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN username_lower TEXT NOT NULL DEFAULT ''"); } catch { /* exists */ }
+      try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN status TEXT NOT NULL DEFAULT 'online'"); } catch { /* exists */ }
+      try { this.ctx.storage.sql.exec("ALTER TABLE user_profiles ADD COLUMN current_match TEXT DEFAULT NULL"); } catch { /* exists */ }
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_profiles_uname ON user_profiles(username_lower)");
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_profiles_fcode ON user_profiles(friend_code)");
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS friend_requests (
+          id TEXT PRIMARY KEY,
+          from_uid TEXT NOT NULL,
+          from_name TEXT NOT NULL,
+          from_code TEXT NOT NULL,
+          to_uid TEXT NOT NULL,
+          to_name TEXT NOT NULL,
+          to_code TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at INTEGER NOT NULL
+        )
+      `);
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_freq_to ON friend_requests(to_uid, status)");
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_freq_from ON friend_requests(from_uid, status)");
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS friendships (
+          pair_id TEXT PRIMARY KEY,
+          uid_a TEXT NOT NULL,
+          uid_b TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        )
+      `);
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_fr_a ON friendships(uid_a)");
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_fr_b ON friendships(uid_b)");
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS room_invites (
+          id TEXT PRIMARY KEY,
+          from_uid TEXT NOT NULL,
+          from_name TEXT NOT NULL,
+          to_uid TEXT NOT NULL,
+          room_code TEXT NOT NULL,
+          map_id TEXT NOT NULL,
+          map_title TEXT NOT NULL,
+          mode TEXT NOT NULL DEFAULT 'tdm',
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at INTEGER NOT NULL
+        )
+      `);
+      this.ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_rinv_to ON room_invites(to_uid, status)");
       this._initWasm();
       const row = this.ctx.storage.sql
         .exec("SELECT mode, map_id, state_blob FROM room_meta WHERE id = 1")
@@ -393,25 +439,285 @@ export class MatchRoom extends DurableObject {
 
   _upsertProfile(uid, usernameRaw, friendCodeRaw, emailHash) {
     const existing = this.ctx.storage.sql
-      .exec("SELECT uid, username, friend_code FROM user_profiles WHERE uid = ?", uid)
+      .exec("SELECT uid, username, friend_code, status, current_match FROM user_profiles WHERE uid = ?", uid)
       .toArray()[0];
     const cleanName = String(usernameRaw || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16);
-    const username = USERNAME_RE.test(cleanName)
-      ? cleanName
-      : (existing ? existing.username : `Op${uid.slice(0, 5)}`);
-    const friendCode = existing
+    let username = existing
+      ? existing.username
+      : (USERNAME_RE.test(cleanName) ? cleanName : `Op${uid.slice(0, 5)}`);
+    // Ensure unique username_lower on first creation
+    if (!existing) {
+      const taken = this.ctx.storage.sql
+        .exec("SELECT uid FROM user_profiles WHERE username_lower = ? AND uid != ?", username.toLowerCase(), uid)
+        .toArray()[0];
+      if (taken) {
+        username = `${username.slice(0, 11)}_${uid.slice(0, 4)}`;
+      }
+    }
+    let friendCode = existing
       ? existing.friend_code
       : (FRIEND_CODE_RE.test(friendCodeRaw || "") ? friendCodeRaw : makeFriendCode());
+    if (!existing) {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const fcTaken = this.ctx.storage.sql
+          .exec("SELECT uid FROM user_profiles WHERE friend_code = ? AND uid != ?", friendCode, uid)
+          .toArray()[0];
+        if (!fcTaken) break;
+        friendCode = makeFriendCode();
+      }
+    }
     const nowMs = Date.now();
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO user_profiles (uid, username, friend_code, email_hash, updated_at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT OR REPLACE INTO user_profiles (uid, username, username_lower, friend_code, email_hash, status, current_match, updated_at) VALUES (?, ?, ?, ?, ?, 'online', NULL, ?)",
       uid,
       username,
+      username.toLowerCase(),
       friendCode,
       emailHash || "",
       nowMs
     );
-    return { uid, username, friendCode, updatedAt: nowMs };
+    return { uid, username, friendCode, status: "online", currentMatch: null, updatedAt: nowMs };
+  }
+
+  _socialSync(uid) {
+    const nowMs = Date.now();
+    const staleCutoff = nowMs - 90_000;
+    const inviteCutoff = nowMs - 15 * 60_000;
+    // Prune expired invites
+    this.ctx.storage.sql.exec("DELETE FROM room_invites WHERE created_at < ?", inviteCutoff);
+
+    const profRow = this.ctx.storage.sql
+      .exec("SELECT uid, username, friend_code, status, current_match, updated_at FROM user_profiles WHERE uid = ?", uid)
+      .toArray()[0];
+    if (!profRow) return { ok: false, error: "profile_not_found" };
+
+    // Keep caller's presence fresh on sync (unless explicitly offline)
+    if (profRow.status !== "offline") {
+      this.ctx.storage.sql.exec("UPDATE user_profiles SET updated_at = ? WHERE uid = ?", nowMs, uid);
+    }
+
+    let currentMatch = null;
+    if (profRow.current_match) {
+      try { currentMatch = JSON.parse(profRow.current_match); } catch { currentMatch = null; }
+    }
+    const profile = {
+      uid: profRow.uid,
+      username: profRow.username,
+      friendCode: profRow.friend_code,
+      status: profRow.status || "online",
+      currentMatch
+    };
+
+    const incomingRequests = this.ctx.storage.sql
+      .exec("SELECT id, from_uid, from_name, from_code, to_uid, to_name, to_code, status FROM friend_requests WHERE to_uid = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 25", uid)
+      .toArray()
+      .map((r) => ({
+        id: r.id,
+        fromUid: r.from_uid,
+        fromName: r.from_name,
+        fromCode: r.from_code,
+        toUid: r.to_uid,
+        toName: r.to_name,
+        toCode: r.to_code,
+        status: r.status
+      }));
+
+    const outgoingRequests = this.ctx.storage.sql
+      .exec("SELECT id, from_uid, from_name, from_code, to_uid, to_name, to_code, status FROM friend_requests WHERE from_uid = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 25", uid)
+      .toArray()
+      .map((r) => ({
+        id: r.id,
+        fromUid: r.from_uid,
+        fromName: r.from_name,
+        fromCode: r.from_code,
+        toUid: r.to_uid,
+        toName: r.to_name,
+        toCode: r.to_code,
+        status: r.status
+      }));
+
+    const roomInvites = this.ctx.storage.sql
+      .exec("SELECT id, from_uid, from_name, to_uid, room_code, map_id, map_title, mode, status FROM room_invites WHERE to_uid = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 15", uid)
+      .toArray()
+      .map((i) => ({
+        id: i.id,
+        fromUid: i.from_uid,
+        fromName: i.from_name,
+        toUid: i.to_uid,
+        roomCode: i.room_code,
+        mapId: i.map_id,
+        mapTitle: i.map_title,
+        mode: i.mode,
+        status: i.status
+      }));
+
+    const friendRows = this.ctx.storage.sql
+      .exec(`
+        SELECT p.uid, p.username, p.friend_code, p.status, p.current_match, p.updated_at
+        FROM friendships f
+        JOIN user_profiles p ON p.uid = CASE WHEN f.uid_a = ? THEN f.uid_b ELSE f.uid_a END
+        WHERE f.uid_a = ? OR f.uid_b = ?
+        LIMIT 64
+      `, uid, uid, uid)
+      .toArray();
+
+    const friends = friendRows.map((p) => {
+      const isFresh = Number(p.updated_at) >= staleCutoff;
+      let cm = null;
+      if (isFresh && p.current_match) {
+        try { cm = JSON.parse(p.current_match); } catch { cm = null; }
+      }
+      return {
+        uid: p.uid,
+        username: p.username,
+        friendCode: p.friend_code,
+        status: isFresh ? (p.status || "online") : "offline",
+        currentMatch: cm
+      };
+    });
+
+    return { ok: true, profile, friends, incomingRequests, outgoingRequests, roomInvites };
+  }
+
+  _socialUpdateUsername(uid, usernameRaw) {
+    const clean = String(usernameRaw || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16);
+    if (!USERNAME_RE.test(clean)) {
+      return { ok: false, message: "El usuario debe tener 3 a 16 caracteres (letras, números, _ o -)." };
+    }
+    const lower = clean.toLowerCase();
+    const taken = this.ctx.storage.sql
+      .exec("SELECT uid FROM user_profiles WHERE username_lower = ? AND uid != ?", lower, uid)
+      .toArray()[0];
+    if (taken) {
+      return { ok: false, message: "Ese nombre ya está en uso." };
+    }
+    const nowMs = Date.now();
+    this.ctx.storage.sql.exec(
+      "UPDATE user_profiles SET username = ?, username_lower = ?, updated_at = ? WHERE uid = ?",
+      clean, lower, nowMs, uid
+    );
+    this.ctx.storage.sql.exec("UPDATE friend_requests SET from_name = ? WHERE from_uid = ? AND status = 'pending'", clean, uid);
+    this.ctx.storage.sql.exec("UPDATE friend_requests SET to_name = ? WHERE to_uid = ? AND status = 'pending'", clean, uid);
+    return { ok: true, username: clean, message: `Usuario actualizado: ${clean}` };
+  }
+
+  _socialSendFriendRequest(uid, queryRaw) {
+    const q = String(queryRaw || "").trim();
+    if (!q) return { ok: false, message: "Escribe un ID VF-XXXXXX o un usuario." };
+    const sender = this.ctx.storage.sql
+      .exec("SELECT uid, username, friend_code FROM user_profiles WHERE uid = ?", uid)
+      .toArray()[0];
+    if (!sender) return { ok: false, message: "Perfil no encontrado." };
+
+    const upper = q.toUpperCase();
+    let target = null;
+    if (FRIEND_CODE_RE.test(upper)) {
+      target = this.ctx.storage.sql
+        .exec("SELECT uid, username, friend_code FROM user_profiles WHERE friend_code = ?", upper)
+        .toArray()[0];
+    } else {
+      const lower = q.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 16).toLowerCase();
+      if (lower.length >= 3) {
+        target = this.ctx.storage.sql
+          .exec("SELECT uid, username, friend_code FROM user_profiles WHERE username_lower = ?", lower)
+          .toArray()[0];
+      }
+    }
+    if (!target) return { ok: false, message: "Jugador no encontrado." };
+    if (target.uid === uid) return { ok: false, message: "No puedes agregarte a ti mismo." };
+
+    const pairId = uid < target.uid ? `${uid}_${target.uid}` : `${target.uid}_${uid}`;
+    const already = this.ctx.storage.sql
+      .exec("SELECT pair_id FROM friendships WHERE pair_id = ?", pairId)
+      .toArray()[0];
+    if (already) return { ok: false, message: `${target.username} ya está en tu lista de amigos.` };
+
+    const reqId = `${uid}_${target.uid}`;
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO friend_requests (id, from_uid, from_name, from_code, to_uid, to_name, to_code, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+      reqId, sender.uid, sender.username, sender.friend_code, target.uid, target.username, target.friend_code, Date.now()
+    );
+    return { ok: true, message: `Solicitud enviada a ${target.username}.` };
+  }
+
+  _socialRespondFriendRequest(uid, reqId, accept) {
+    const req = this.ctx.storage.sql
+      .exec("SELECT id, from_uid, from_name, to_uid FROM friend_requests WHERE id = ? AND to_uid = ? AND status = 'pending'", String(reqId || ""), uid)
+      .toArray()[0];
+    if (!req) return { ok: false, message: "Solicitud no encontrada." };
+    const nextStatus = accept ? "accepted" : "declined";
+    this.ctx.storage.sql.exec("UPDATE friend_requests SET status = ? WHERE id = ?", nextStatus, req.id);
+    if (accept) {
+      const a = uid < req.from_uid ? uid : req.from_uid;
+      const b = uid < req.from_uid ? req.from_uid : uid;
+      const pairId = `${a}_${b}`;
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friendships (pair_id, uid_a, uid_b, created_at) VALUES (?, ?, ?, ?)",
+        pairId, a, b, Date.now()
+      );
+      // Clear any reverse pending request
+      this.ctx.storage.sql.exec("UPDATE friend_requests SET status = 'accepted' WHERE from_uid = ? AND to_uid = ? AND status = 'pending'", uid, req.from_uid);
+    }
+    return { ok: true, message: accept ? `${req.from_name} ahora es tu amigo.` : "Solicitud rechazada." };
+  }
+
+  _socialSendRoomInvite(uid, friendUid, roomInfo = {}) {
+    const sender = this.ctx.storage.sql
+      .exec("SELECT uid, username FROM user_profiles WHERE uid = ?", uid)
+      .toArray()[0];
+    if (!sender) return { ok: false, message: "Perfil no encontrado." };
+    const targetUid = String(friendUid || "").trim().slice(0, 128);
+    if (!targetUid || targetUid === uid) return { ok: false, message: "Destinatario no válido." };
+
+    const roomCode = String(roomInfo.roomCode || "").toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 16) || `VF-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const mapId = String(roomInfo.mapId || "de_polvo").slice(0, 24);
+    const mapTitle = String(roomInfo.mapTitle || "Polvo").slice(0, 24);
+    const mode = roomInfo.mode === "ffa" ? "ffa" : "tdm";
+    const invId = `${uid}_${targetUid}_${Date.now()}`;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO room_invites (id, from_uid, from_name, to_uid, room_code, map_id, map_title, mode, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+      invId, uid, sender.username, targetUid, roomCode, mapId, mapTitle, mode, Date.now()
+    );
+    return { ok: true, roomCode, message: `Invitación enviada (sala ${roomCode}).` };
+  }
+
+  _socialRespondRoomInvite(uid, inviteId, accept) {
+    const inv = this.ctx.storage.sql
+      .exec("SELECT id, from_uid, from_name, to_uid, room_code, map_id, map_title, mode FROM room_invites WHERE id = ? AND to_uid = ?", String(inviteId || ""), uid)
+      .toArray()[0];
+    if (!inv) return { ok: false, message: "Invitación no encontrada." };
+    this.ctx.storage.sql.exec("UPDATE room_invites SET status = ? WHERE id = ?", accept ? "accepted" : "declined", inv.id);
+    return {
+      ok: true,
+      invite: {
+        id: inv.id,
+        fromUid: inv.from_uid,
+        fromName: inv.from_name,
+        toUid: inv.to_uid,
+        roomCode: inv.room_code,
+        mapId: inv.map_id,
+        mapTitle: inv.map_title,
+        mode: inv.mode
+      }
+    };
+  }
+
+  _socialSetPresence(uid, statusRaw, matchInfo) {
+    const safeStatus = (statusRaw === "online" || statusRaw === "in_match" || statusRaw === "offline") ? statusRaw : "online";
+    let cleanMatchJson = null;
+    if (matchInfo && safeStatus === "in_match" && typeof matchInfo === "object") {
+      cleanMatchJson = JSON.stringify({
+        mode: String(matchInfo.mode || "tdm").slice(0, 12),
+        mapId: String(matchInfo.mapId || "de_polvo").slice(0, 24),
+        mapTitle: String(matchInfo.mapTitle || "Polvo").slice(0, 24),
+        roomCode: String(matchInfo.roomCode || "").slice(0, 16)
+      });
+    }
+    this.ctx.storage.sql.exec(
+      "UPDATE user_profiles SET status = ?, current_match = ?, updated_at = ? WHERE uid = ?",
+      safeStatus, cleanMatchJson, Date.now(), uid
+    );
+    return { ok: true };
   }
 
   _checkLocalBan(ipHash, cid) {
@@ -613,6 +919,34 @@ export class MatchRoom extends DurableObject {
           body.emailHash || ""
         );
         return Response.json({ ok: true, profile });
+      }
+      if (url.pathname.startsWith("/__social/")) {
+        const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
+        const uid = String(body.uid || url.searchParams.get("uid") || "").slice(0, 128);
+        if (!uid || uid.length < 4) {
+          return Response.json({ ok: false, error: "invalid_uid" }, { status: 400 });
+        }
+        if (url.pathname === "/__social/sync") {
+          return Response.json(this._socialSync(uid));
+        }
+        if (url.pathname === "/__social/username") {
+          return Response.json(this._socialUpdateUsername(uid, body.username || ""));
+        }
+        if (url.pathname === "/__social/friend-request") {
+          return Response.json(this._socialSendFriendRequest(uid, body.query || ""));
+        }
+        if (url.pathname === "/__social/friend-respond") {
+          return Response.json(this._socialRespondFriendRequest(uid, body.reqId || "", Boolean(body.accept)));
+        }
+        if (url.pathname === "/__social/room-invite") {
+          return Response.json(this._socialSendRoomInvite(uid, body.friendUid || "", body.roomInfo || {}));
+        }
+        if (url.pathname === "/__social/invite-respond") {
+          return Response.json(this._socialRespondRoomInvite(uid, body.inviteId || "", Boolean(body.accept)));
+        }
+        if (url.pathname === "/__social/presence") {
+          return Response.json(this._socialSetPresence(uid, body.status || "online", body.currentMatch || null));
+        }
       }
       return new Response("Not found", { status: 404 });
     }
@@ -930,6 +1264,57 @@ export default {
       );
     }
 
+    // Authenticated Cloudflare Social API (replaces Cloud Firestore 100%)
+    if (url.pathname.startsWith("/social/")) {
+      const origin = request.headers.get("Origin") || "";
+      if (!isAllowedOrigin(origin, env)) {
+        return Response.json({ ok: false, error: "Forbidden origin" }, { status: 403, headers });
+      }
+      const authHeader = request.headers.get("Authorization") || "";
+      const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      const token = bearer || (url.pathname === "/social/presence" ? (url.searchParams.get("token") || "") : "");
+      const session = env.SESSION_SIGNING_SECRET
+        ? await verifyCfSessionToken(token, env.SESSION_SIGNING_SECRET)
+        : null;
+      if (!session || typeof session.uid !== "string" || session.uid.length < 4) {
+        return Response.json({ ok: false, error: "unauthorized" }, { status: 401, headers });
+      }
+      const authStub = env.MATCH_ROOMS.getByName(AUTH_STORE_DO_NAME);
+      if (url.pathname === "/social/sync" && request.method === "GET") {
+        const res = await authStub.fetch(`https://internal/__social/sync?uid=${encodeURIComponent(session.uid)}`);
+        const data = await res.json();
+        return Response.json(data, { status: res.status, headers });
+      }
+      if (request.method !== "POST") {
+        return Response.json(
+          { ok: false, error: "Method not allowed" },
+          { status: 405, headers: { ...headers, Allow: "GET, POST, OPTIONS" } }
+        );
+      }
+      const rawBody = await request.text();
+      if (rawBody.length > MAX_AUTH_BODY_BYTES) {
+        return Response.json({ ok: false, error: "Payload too large" }, { status: 413, headers });
+      }
+      let body = {};
+      if (rawBody) {
+        try { body = JSON.parse(rawBody); } catch {
+          return Response.json({ ok: false, error: "Invalid JSON" }, { status: 400, headers });
+        }
+      }
+      const subPath = url.pathname.slice("/social/".length);
+      const allowedSub = new Set(["username", "friend-request", "friend-respond", "room-invite", "invite-respond", "presence"]);
+      if (!allowedSub.has(subPath)) {
+        return Response.json({ ok: false, error: "Not found" }, { status: 404, headers });
+      }
+      const res = await authStub.fetch(`https://internal/__social/${subPath}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, uid: session.uid })
+      });
+      const data = await res.json();
+      return Response.json(data, { status: res.status, headers });
+    }
+
     if (request.method !== "GET" && request.method !== "HEAD") {
       return Response.json(
         { ok: false, error: "Method not allowed" },
@@ -944,13 +1329,14 @@ export default {
           service: "vanguard-field-mp",
           engine: "rust-wasm",
           storage: "sqlite-durable-object-hibernation",
+          social: "cloudflare-sqlite-durable-object",
           anticheat: "v7.5-fly-speed-bounds-ban",
           auth: "cloudflare-verified-session",
           freeTierOptimized: true,
           maxPlayersPerRoom: Number(env.MAX_PLAYERS_PER_ROOM || 8),
           maxSpectatorsPerRoom: 8,
           tickRateHz: Number(env.TICK_RATE_HZ || 15),
-          version: "7.5.1"
+          version: "7.6.0"
         },
         { headers }
       );

@@ -1255,14 +1255,20 @@ Game.ui.runLoadingSequence(() => {
   Game.audio.playBootChime();
 });
 
-// Main 60+ FPS render loop (con DRS y 30 FPS en menu inactivo para ahorrar bateria)
+// Main 60+ FPS render loop (con DRS, pausa en pestana oculta y 30 FPS en menu inactivo)
 let lastTime = performance.now();
 let menuOrbit = 0;
 let _menuFrame = 0;
 let _windWasActive = false;
+const _socialScreenEl = document.getElementById('social-screen');
+const _mpLobbyScreenEl = document.getElementById('mp-lobby-screen');
 
 function animate(now) {
   requestAnimationFrame(animate);
+  if (document.hidden) {
+    lastTime = now;
+    return;
+  }
   const rawMs = now - lastTime;
   const dt = Math.min(0.05, Math.max(0.001, rawMs * 0.001));
   lastTime = now;
@@ -1294,9 +1300,7 @@ function animate(now) {
   }
 
   if (!isActiveMatch) {
-    const socialEl = document.getElementById('social-screen');
-    const lobbyEl = document.getElementById('mp-lobby-screen');
-    if ((socialEl && !socialEl.hidden) || (lobbyEl && !lobbyEl.hidden)) return;
+    if ((_socialScreenEl && !_socialScreenEl.hidden) || (_mpLobbyScreenEl && !_mpLobbyScreenEl.hidden)) return;
     _menuFrame++;
     if (_menuFrame % 2 === 1) return;
   }

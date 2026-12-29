@@ -58,12 +58,15 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
     return `rgb(${_clampByte(rgb[0] + delta)},${_clampByte(rgb[1] + delta)},${_clampByte(rgb[2] + delta)})`;
   }
 
+  const _isLowEnd = Boolean(touchFlag || window.__VF_LOW_END__);
   function makeProceduralTexture(type, baseHex, accentHex) {
     const S = 256;
+    const texSize = _isLowEnd ? 128 : 256;
     const c = document.createElement('canvas');
-    c.width = S;
-    c.height = S;
+    c.width = texSize;
+    c.height = texSize;
     const ctx = c.getContext('2d');
+    if (texSize !== S) ctx.scale(texSize / S, texSize / S);
     const bRgb = _hexToRgb(baseHex);
     const aRgb = _hexToRgb(accentHex);
 
@@ -414,85 +417,100 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
     return tex;
   }
 
-  if (!_sharedMatMap) {
-    _sharedMatMap = {
-      sandstone:      new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#d8be92', '#b09162') }),
-      sandstone_dark: new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#a88c63', '#7f6541') }),
-      plaster_warm:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('plaster', '#e2caa3', '#c4aa82') }),
-      plaster_cream:  new THREE.MeshLambertMaterial({ map: makeProceduralTexture('plaster', '#ede0c7', '#cfc0a3') }),
-      terracotta:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('brick',   '#b86140', '#874026') }),
-      brick_desert:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('brick',   '#b07a5a', '#85563b') }),
-      concrete:       new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#9e9c95', '#787771') }),
-      concrete_dark:  new THREE.MeshLambertMaterial({ map: makeProceduralTexture('plaster', '#6d6d69', '#4f4f4c') }),
-      asphalt:        new THREE.MeshLambertMaterial({ map: makeProceduralTexture('asphalt', '#47494f', '#32343a') }),
-      sand_ground:    new THREE.MeshLambertMaterial({ map: makeProceduralTexture('sand',    '#cfb483', '#b39562') }),
-      wood_crate:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('crate',   '#ab804e', '#6f4c27') }),
-      wood_dark:      new THREE.MeshLambertMaterial({ map: makeProceduralTexture('wood',    '#614229', '#412b19') }),
-      wood_door:      new THREE.MeshLambertMaterial({ map: makeProceduralTexture('door',    '#7a5230', '#4f321a') }),
-      wood_plank:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('wood',    '#8a613b', '#634325') }),
-      metal_dark:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('metal',   '#393d42', '#23262a') }),
-      metal_blue:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('metal',   '#2f5d8c', '#1d3e5f') }),
-      metal_red:      new THREE.MeshLambertMaterial({ map: makeProceduralTexture('metal',   '#b02e29', '#7a1b18') }),
-      metal_rust:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('metal',   '#82462c', '#582c1a') }),
-      metal_yellow:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('panel',   '#e5b824', '#b88d12') }),
-      steel_blue:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('panel',   '#35608f', '#224266') }),
-      steel_dark:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('metal',   '#333a44', '#21262d') }),
-      red_brick:      new THREE.MeshLambertMaterial({ map: makeProceduralTexture('brick',   '#944333', '#6b2c20') }),
-      corrugated_iron:new THREE.MeshLambertMaterial({ map: makeProceduralTexture('corrugated', '#757d85', '#555c63') }),
-      snow:           new THREE.MeshLambertMaterial({ map: makeProceduralTexture('plaster', '#e8f0f8', '#cbd8e6') }),
-      ice_glow:       new THREE.MeshLambertMaterial({ color: 0x7ad6f5, transparent: true, opacity: 0.84 }),
-      arctic_panel:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('panel',   '#c8d6e5', '#8b9eb3') }),
-      moss_stone:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('moss_blocks', '#6b7a59', '#49543c') }),
-      temple_stone:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#9e9178', '#786d57') }),
-      temple_dark:    new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#5e574a', '#423d33') }),
-      jungle_grass:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('plaster', '#3b6633', '#274721') }),
-      water_turquoise:new THREE.MeshLambertMaterial({ color: 0x24ada8, transparent: true, opacity: 0.80 }),
-      foliage_pine:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('foliage', '#244d3d', '#163328') }),
-      fabric_tent:    new THREE.MeshLambertMaterial({ map: makeProceduralTexture('wood',    '#c2b08a', '#9e8d6b') }),
-      glass_tint:     new THREE.MeshLambertMaterial({ color: 0x35586b, transparent: true, opacity: 0.72 }),
-      fabric_awning:  new THREE.MeshLambertMaterial({ map: makeProceduralTexture('awning',  '#c95338', '#f0e6d2') }),
-      rug_desert:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('rug',     '#9c2e28', '#d4a34a') }),
-      trim_gold:      new THREE.MeshLambertMaterial({ map: makeProceduralTexture('metal',   '#c99d4a', '#8f6c2c') }),
-      site_a_decal:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('site_a',  '#ccb58b', '#c42b23') }),
-      site_b_decal:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('site_b',  '#ccb58b', '#c42b23') }),
-      sign_a:         new THREE.MeshLambertMaterial({ map: makeProceduralTexture('sign_a',  '#e2d9c5', '#334155') }),
-      sign_b:         new THREE.MeshLambertMaterial({ map: makeProceduralTexture('sign_b',  '#e2d9c5', '#334155') }),
-      hazard_stripe:  new THREE.MeshLambertMaterial({ map: makeProceduralTexture('hazard',  '#eab308', '#181b20') }),
-      emissive_lamp:  new THREE.MeshBasicMaterial({ color: 0xffe4a3 }),
-      emissive_warm:  new THREE.MeshBasicMaterial({ color: 0xffd675 }),
-      emissive_cyan:  new THREE.MeshBasicMaterial({ color: 0x47ebff }),
-      emissive_fire:  new THREE.MeshBasicMaterial({ color: 0xff701f }),
-      emissive_magenta: new THREE.MeshBasicMaterial({ color: 0xf472b6 }),
-      lava_glow:      new THREE.MeshBasicMaterial({ color: 0xff5a1f }),
-      asphalt_dark:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('asphalt', '#2f3238', '#1e2025') }),
-      basalt_rock:    new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#3a3432', '#262120') }),
-      cobalt_tile:    new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#2a5f9e', '#1a4270') }),
-      concrete_metro: new THREE.MeshLambertMaterial({ map: makeProceduralTexture('panel',   '#7e8691', '#5a626c') }),
-      metro_tile:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#a7afb8', '#7d8690') }),
-      container_blue: new THREE.MeshLambertMaterial({ map: makeProceduralTexture('corrugated', '#2563a8', '#1a4475') }),
-      container_green:new THREE.MeshLambertMaterial({ map: makeProceduralTexture('corrugated', '#2d7a4f', '#1d5235') }),
-      container_orange:new THREE.MeshLambertMaterial({ map: makeProceduralTexture('corrugated', '#d46b24', '#994916') }),
-      container_red:  new THREE.MeshLambertMaterial({ map: makeProceduralTexture('corrugated', '#b3302c', '#7d1e1c') }),
-      container_yellow:new THREE.MeshLambertMaterial({ map: makeProceduralTexture('corrugated', '#d4a62a', '#997517') }),
-      fabric_blue:    new THREE.MeshLambertMaterial({ map: makeProceduralTexture('wood',    '#3a6ea5', '#284d75') }),
-      fabric_red:     new THREE.MeshLambertMaterial({ map: makeProceduralTexture('wood',    '#b8423a', '#822b25') }),
-      fabric_sand:    new THREE.MeshLambertMaterial({ map: makeProceduralTexture('wood',    '#d4bf96', '#ab966e') }),
-      fabric_yellow:  new THREE.MeshLambertMaterial({ map: makeProceduralTexture('wood',    '#e0b93f', '#a88929') }),
-      field_line:     new THREE.MeshLambertMaterial({ color: 0xf1f5f9 }),
-      stadium_turf:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('plaster', '#327a3e', '#245c2d') }),
-      helipad_h:      new THREE.MeshLambertMaterial({ map: makeProceduralTexture('hazard',  '#e2e8f0', '#334155') }),
-      foliage_palm:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('foliage', '#3b7534', '#264d21') }),
-      wood_palm:      new THREE.MeshLambertMaterial({ map: makeProceduralTexture('wood',    '#7d5d3b', '#573f26') }),
-      metal_olive:    new THREE.MeshLambertMaterial({ map: makeProceduralTexture('metal',   '#525c42', '#39402d') }),
-      road_line:      new THREE.MeshLambertMaterial({ color: 0xeab308 }),
-      sand_desert:    new THREE.MeshLambertMaterial({ map: makeProceduralTexture('sand',    '#d6b884', '#b59660') }),
-      sandstone_tile: new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#cfb07e', '#ab8b59') }),
-      sandstone_warm: new THREE.MeshLambertMaterial({ map: makeProceduralTexture('blocks',  '#d9b682', '#b08b55') }),
-      steel_bright:   new THREE.MeshLambertMaterial({ map: makeProceduralTexture('metal',   '#a8b3bf', '#7c8794') }),
-      foliage:        new THREE.MeshLambertMaterial({ map: makeProceduralTexture('foliage', '#4b7c38', '#2d4f20') })
-    };
+  if (!_sharedMatMap) _sharedMatMap = Object.create(null);
+  const MAT_SPECS = {
+    sandstone:        ['blocks',  '#d8be92', '#b09162'],
+    sandstone_dark:   ['blocks',  '#a88c63', '#7f6541'],
+    plaster_warm:     ['plaster', '#e2caa3', '#c4aa82'],
+    plaster_cream:    ['plaster', '#ede0c7', '#cfc0a3'],
+    terracotta:       ['brick',   '#b86140', '#874026'],
+    brick_desert:     ['brick',   '#b07a5a', '#85563b'],
+    concrete:         ['blocks',  '#9e9c95', '#787771'],
+    concrete_dark:    ['plaster', '#6d6d69', '#4f4f4c'],
+    asphalt:          ['asphalt', '#47494f', '#32343a'],
+    sand_ground:      ['sand',    '#cfb483', '#b39562'],
+    wood_crate:       ['crate',   '#ab804e', '#6f4c27'],
+    wood_dark:        ['wood',    '#614229', '#412b19'],
+    wood_door:        ['door',    '#7a5230', '#4f321a'],
+    wood_plank:       ['wood',    '#8a613b', '#634325'],
+    metal_dark:       ['metal',   '#393d42', '#23262a'],
+    metal_blue:       ['metal',   '#2f5d8c', '#1d3e5f'],
+    metal_red:        ['metal',   '#b02e29', '#7a1b18'],
+    metal_rust:       ['metal',   '#82462c', '#582c1a'],
+    metal_yellow:     ['panel',   '#e5b824', '#b88d12'],
+    steel_blue:       ['panel',   '#35608f', '#224266'],
+    steel_dark:       ['metal',   '#333a44', '#21262d'],
+    red_brick:        ['brick',   '#944333', '#6b2c20'],
+    corrugated_iron:  ['corrugated', '#757d85', '#555c63'],
+    snow:             ['plaster', '#e8f0f8', '#cbd8e6'],
+    ice_glow:         ['lambert_alpha', 0x7ad6f5, 0.84],
+    arctic_panel:     ['panel',   '#c8d6e5', '#8b9eb3'],
+    moss_stone:       ['moss_blocks', '#6b7a59', '#49543c'],
+    temple_stone:     ['blocks',  '#9e9178', '#786d57'],
+    temple_dark:      ['blocks',  '#5e574a', '#423d33'],
+    jungle_grass:     ['plaster', '#3b6633', '#274721'],
+    water_turquoise:  ['lambert_alpha', 0x24ada8, 0.80],
+    foliage_pine:     ['foliage', '#244d3d', '#163328'],
+    fabric_tent:      ['wood',    '#c2b08a', '#9e8d6b'],
+    glass_tint:       ['lambert_alpha', 0x35586b, 0.72],
+    fabric_awning:    ['awning',  '#c95338', '#f0e6d2'],
+    rug_desert:       ['rug',     '#9c2e28', '#d4a34a'],
+    trim_gold:        ['metal',   '#c99d4a', '#8f6c2c'],
+    site_a_decal:     ['site_a',  '#ccb58b', '#c42b23'],
+    site_b_decal:     ['site_b',  '#ccb58b', '#c42b23'],
+    sign_a:           ['sign_a',  '#e2d9c5', '#334155'],
+    sign_b:           ['sign_b',  '#e2d9c5', '#334155'],
+    hazard_stripe:    ['hazard',  '#eab308', '#181b20'],
+    emissive_lamp:    ['basic',   0xffe4a3],
+    emissive_warm:    ['basic',   0xffd675],
+    emissive_cyan:    ['basic',   0x47ebff],
+    emissive_fire:    ['basic',   0xff701f],
+    emissive_magenta: ['basic',   0xf472b6],
+    lava_glow:        ['basic',   0xff5a1f],
+    asphalt_dark:     ['asphalt', '#2f3238', '#1e2025'],
+    basalt_rock:      ['blocks',  '#3a3432', '#262120'],
+    cobalt_tile:      ['blocks',  '#2a5f9e', '#1a4270'],
+    concrete_metro:   ['panel',   '#7e8691', '#5a626c'],
+    metro_tile:       ['blocks',  '#a7afb8', '#7d8690'],
+    container_blue:   ['corrugated', '#2563a8', '#1a4475'],
+    container_green:  ['corrugated', '#2d7a4f', '#1d5235'],
+    container_orange: ['corrugated', '#d46b24', '#994916'],
+    container_red:    ['corrugated', '#b3302c', '#7d1e1c'],
+    container_yellow: ['corrugated', '#d4a62a', '#997517'],
+    fabric_blue:      ['wood',    '#3a6ea5', '#284d75'],
+    fabric_red:       ['wood',    '#b8423a', '#822b25'],
+    fabric_sand:      ['wood',    '#d4bf96', '#ab966e'],
+    fabric_yellow:    ['wood',    '#e0b93f', '#a88929'],
+    field_line:       ['lambert', 0xf1f5f9],
+    stadium_turf:     ['plaster', '#327a3e', '#245c2d'],
+    helipad_h:        ['hazard',  '#e2e8f0', '#334155'],
+    foliage_palm:     ['foliage', '#3b7534', '#264d21'],
+    wood_palm:        ['wood',    '#7d5d3b', '#573f26'],
+    metal_olive:      ['metal',   '#525c42', '#39402d'],
+    road_line:        ['lambert', 0xeab308],
+    sand_desert:      ['sand',    '#d6b884', '#b59660'],
+    sandstone_tile:   ['blocks',  '#cfb07e', '#ab8b59'],
+    sandstone_warm:   ['blocks',  '#d9b682', '#b08b55'],
+    steel_bright:     ['metal',   '#a8b3bf', '#7c8794'],
+    foliage:          ['foliage', '#4b7c38', '#2d4f20']
+  };
+  function getMat(name) {
+    const key = MAT_SPECS[name] ? name : 'concrete';
+    if (_sharedMatMap[key]) return _sharedMatMap[key];
+    const spec = MAT_SPECS[key];
+    let mat;
+    if (spec[0] === 'basic') {
+      mat = new THREE.MeshBasicMaterial({ color: spec[1] });
+    } else if (spec[0] === 'lambert') {
+      mat = new THREE.MeshLambertMaterial({ color: spec[1] });
+    } else if (spec[0] === 'lambert_alpha') {
+      mat = new THREE.MeshLambertMaterial({ color: spec[1], transparent: true, opacity: spec[2] });
+    } else {
+      mat = new THREE.MeshLambertMaterial({ map: makeProceduralTexture(spec[0], spec[1], spec[2]) });
+    }
+    _sharedMatMap[key] = mat;
+    return mat;
   }
-  const matMap = _sharedMatMap;
 
   function createRampGeo(w, h, d) {
     const hw = w * 0.5, hh = h * 0.5, hd = d * 0.5;
@@ -591,7 +609,8 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
     const isFullUV = isDecal || isSign || matName === 'rug_desert' || matName === 'wood_crate' || matName === 'hazard_stripe';
     const isLamp = (matName === 'emissive_lamp' || matName === 'emissive_warm' || matName === 'emissive_cyan' || matName === 'emissive_fire' || matName === 'emissive_magenta' || matName === 'lava_glow');
     const isGlass = (matName === 'glass_tint' || matName === 'ice_glow' || matName === 'water_turquoise');
-    const castSh = (!isPerim && !isGroundPlane && !isDecal && !isLamp && !isGlass);
+    const isTinyProp = (sy < 0.35 && sx < 0.65 && sz < 0.65);
+    const castSh = (!_isLowEnd && !isPerim && !isGroundPlane && !isDecal && !isLamp && !isGlass && !isTinyProp);
 
     let g = null;
     if (typeIdx === 0) {
@@ -601,7 +620,7 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
       g = createRampGeo(sx, sy, sz);
       vScl.set(1, 1, 1);
     } else {
-      const seg = sx >= 1.2 ? 10 : 8;
+      const seg = _isLowEnd ? 6 : (sx >= 1.2 ? 10 : 8);
       g = new THREE.CylinderGeometry(sx, sy, sz, seg).toNonIndexed();
       vScl.set(1, 1, 1);
     }
@@ -715,12 +734,14 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
     geo.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.nrm, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    geo.computeBoundingBox();
     geo.computeBoundingSphere();
     mergedGeos.push(geo);
-    const mat = matMap[b.matName] || matMap.concrete;
+    const mat = getMat(b.matName);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = b.castSh;
     mesh.receiveShadow = !(b.matName.startsWith('emissive_'));
+    mesh.frustumCulled = true;
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
     mapGroup.add(mesh);
@@ -1099,6 +1120,7 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
     _dustPoints.visible = !_dustLowMode;
   }
 
+  let _pickupTick = 0;
   function update(dt, elapsed, player, audio, weapons) {
     if (!_dustLowMode) {
       _dustTick++;
@@ -1114,6 +1136,8 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
       }
     }
 
+    _pickupTick++;
+    const animNow = (_pickupTick & 1) === 0;
     const pPos = (player && player.alive && player.body) ? player.body.position : null;
     for (let i = 0; i < pickups.length; i++) {
       const pk = pickups[i];
@@ -1125,16 +1149,19 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
         }
         continue;
       }
-      pk.mesh.rotation.y += dt * 1.15;
-      pk.mesh.position.y = pk.baseY + Math.sin(elapsed * 2.4 + pk.phase) * 0.06;
-      if (pk.mesh.userData && typeof pk.mesh.userData.setOpen === 'function') {
-        pk.mesh.userData.setOpen(0.18 + Math.sin(elapsed * 2.2 + pk.phase) * 0.14);
+      const dx = pPos ? (pPos.x - pk.position.x) : 0;
+      const dz = pPos ? (pPos.z - pk.position.z) : 0;
+      const distSq = pPos ? (dx * dx + dz * dz) : 0;
+      if (animNow && (!pPos || distSq < 1296)) {
+        pk.mesh.rotation.y += dt * 2.3;
+        pk.mesh.position.y = pk.baseY + Math.sin(elapsed * 2.4 + pk.phase) * 0.06;
+        if (pk.mesh.userData && typeof pk.mesh.userData.setOpen === 'function') {
+          pk.mesh.userData.setOpen(0.18 + Math.sin(elapsed * 2.2 + pk.phase) * 0.14);
+        }
       }
-      if (pPos) {
-        const dx = pPos.x - pk.position.x;
+      if (pPos && distSq < 2.56) {
         const dy = pPos.y - pk.position.y;
-        const dz = pPos.z - pk.position.z;
-        if (dx * dx + dz * dz < 2.56 && Math.abs(dy) < 2.0) {
+        if (Math.abs(dy) < 2.0) {
           let consumed = false;
           if (pk.type === 'medkit' && player.heal && player.heal(pk.heal || 40)) {
             consumed = true;
@@ -1295,6 +1322,7 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
   };
 
   let _mapDisposed = false;
+  let _radarVersion = 1;
   if (mapMeta && mapMeta.redesigned) {
     const avoidPts = [...allySpawns, ...enemySpawns, playerStartSpawn];
     hydrateRedesignedMapObstacles({
@@ -1305,12 +1333,14 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
       solidBoxes,
       walkableFloors,
       wallMeshes,
+      mergedGeos,
       radarPrims,
       addBoxToGrid: (sb) => _insertToGrid(_boxGrid, sb.minX, sb.maxX, sb.minZ, sb.maxZ, sb),
       addFloorToGrid: (wf) => _insertToGrid(_floorGrid, wf.minX - 0.4, wf.maxX + 0.4, wf.minZ - 0.4, wf.maxZ + 0.4, wf),
       syncWasmSolidBoxes,
       avoidPoints: avoidPts,
-      isDisposed: () => _mapDisposed
+      isDisposed: () => _mapDisposed,
+      onHydrated: () => { _radarVersion++; }
     }).catch(() => {});
   }
 
@@ -1341,6 +1371,7 @@ export function createMilitaryMap(scene, world, renderer, physMat, touchFlag, ma
     walkableFloors,
     ramps,
     radarPrims,
+    get radarVersion() { return _radarVersion; },
     callouts: activeCallouts,
     pickups,
     medkits: pickups.filter((p) => p.type === 'medkit'),

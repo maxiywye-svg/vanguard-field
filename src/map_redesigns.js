@@ -193,11 +193,23 @@ function _getOptimizedPrototype(file, factory, isLowEnd) {
   return proto;
 }
 
-/**
- * Lazily hydrates tactical 3D obstacles for redesigned maps using shared geometry/material prototypes,
- * registers exact world-space colliders, walkable tops, radar footprints, and surface material tags.
- */
-export function hydrateRedesignedMapObstacles({
+  const _matIds = new WeakMap();
+  let _nextMatId = 1;
+  function _getMatId(mat) {
+    let id = _matIds.get(mat);
+    if (!id) {
+      id = _nextMatId++;
+      _matIds.set(mat, id);
+    }
+    return id;
+  }
+
+  /**
+   * Lazily hydrates tactical 3D obstacles for redesigned maps using shared prototypes,
+   * batch-merges static child meshes by (material, surfaceType) to cut draw calls by ~90%,
+   * and registers exact world-space colliders, walkable tops, radar footprints, and surface tags.
+   */
+  export function hydrateRedesignedMapObstacles({
   mapId,
   mapGroup,
   touchFlag,
@@ -205,12 +217,14 @@ export function hydrateRedesignedMapObstacles({
   solidBoxes,
   walkableFloors = null,
   wallMeshes,
+  mergedGeos = null,
   radarPrims = null,
   addBoxToGrid,
   addFloorToGrid = null,
   syncWasmSolidBoxes,
   avoidPoints = [],
-  isDisposed = () => false
+  isDisposed = () => false,
+  onHydrated = null
 }) {
   const layout = MAP_REDESIGN_LAYOUTS[mapId];
   if (!layout || !layout.length) return Promise.resolve(0);
@@ -228,6 +242,12 @@ export function hydrateRedesignedMapObstacles({
 
     let placed = 0;
     const tmpBox = new THREE.Box3();
+    const tmpPos = new THREE.Vector3();
+    const tmpNrm = new THREE.Vector3();
+    const nrmMat = new THREE.Matrix3();
+    // Batch buckets: key -> { mat, surfaceType, hasUv, pos: [], nrm: [], uv: [] }
+    const batchBuckets = new Map();
+
     for (let i = 0; i < layout.length; i++) {
       const [file, x, z, rotY, scale = 1.0, surfaceType = 'concrete'] = layout[i];
       const factory = modMap.get(file);
@@ -249,25 +269,11 @@ export function hydrateRedesignedMapObstacles({
       const proto = _getOptimizedPrototype(file, factory, isLowEnd);
       if (!proto) continue;
 
-      // Clone shares BufferGeometry + Materials + CanvasTextures in GPU VRAM!
       const obj = proto.clone(true);
       const gy = getGroundHeight(x, z, 4.5);
       obj.position.set(x, gy, z);
       obj.rotation.y = rotY || 0;
       if (scale && scale !== 1.0) obj.scale.setScalar(scale);
-
-      obj.traverse((child) => {
-        if (child && child.isMesh) {
-          child.castShadow = !isLowEnd;
-          child.receiveShadow = true;
-          child.userData = child.userData || {};
-          child.userData.impactSurface = surfaceType;
-          child.matrixAutoUpdate = false;
-          child.updateMatrix();
-        }
-      });
-      obj.matrixAutoUpdate = false;
-      obj.updateMatrix();
       obj.updateMatrixWorld(true);
 
       tmpBox.setFromObject(obj);
@@ -290,8 +296,68 @@ export function hydrateRedesignedMapObstacles({
       }
       if (overlapsWall) continue;
 
-      mapGroup.add(obj);
-      wallMeshes.push(obj);
+      // Extract & batch all static child meshes by (material, surfaceType)
+      const fallbackChildren = [];
+      obj.traverse((child) => {
+        if (!child || !child.isMesh) return;
+        const geo = child.geometry;
+        const mat = child.material;
+        const canMerge = Boolean(
+          geo && mat && !Array.isArray(mat) &&
+          !child.isInstancedMesh && !child.isSkinnedMesh &&
+          geo.attributes && geo.attributes.position &&
+          !geo.attributes.color
+        );
+        if (!canMerge) {
+          fallbackChildren.push(child);
+          return;
+        }
+        const posAttr = geo.attributes.position;
+        const nrmAttr = geo.attributes.normal;
+        const uvAttr = geo.attributes.uv;
+        const idxAttr = geo.index;
+        const hasUv = Boolean(uvAttr);
+        const key = `${_getMatId(mat)}_${surfaceType}_${hasUv ? 1 : 0}`;
+        let bucket = batchBuckets.get(key);
+        if (!bucket) {
+          bucket = { mat, surfaceType, hasUv, pos: [], nrm: [], uv: [] };
+          batchBuckets.set(key, bucket);
+        }
+
+        const mw = child.matrixWorld;
+        nrmMat.getNormalMatrix(mw);
+        const bPos = bucket.pos;
+        const bNrm = bucket.nrm;
+        const bUv = bucket.uv;
+        const vertCount = idxAttr ? idxAttr.count : posAttr.count;
+        for (let v = 0; v < vertCount; v++) {
+          const vi = idxAttr ? idxAttr.getX(v) : v;
+          tmpPos.fromBufferAttribute(posAttr, vi).applyMatrix4(mw);
+          bPos.push(tmpPos.x, tmpPos.y, tmpPos.z);
+          if (nrmAttr) {
+            tmpNrm.fromBufferAttribute(nrmAttr, vi).applyMatrix3(nrmMat).normalize();
+            bNrm.push(tmpNrm.x, tmpNrm.y, tmpNrm.z);
+          } else {
+            bNrm.push(0, 1, 0);
+          }
+          if (hasUv) {
+            bUv.push(uvAttr.getX(vi), uvAttr.getY(vi));
+          }
+        }
+      });
+
+      // Keep any non-standard meshes intact as fallback
+      for (let f = 0; f < fallbackChildren.length; f++) {
+        const fc = fallbackChildren[f];
+        fc.castShadow = !isLowEnd;
+        fc.receiveShadow = true;
+        fc.userData = fc.userData || {};
+        fc.userData.impactSurface = surfaceType;
+        fc.matrixAutoUpdate = false;
+        fc.updateMatrix();
+        mapGroup.attach ? mapGroup.attach(fc) : mapGroup.add(fc);
+        wallMeshes.push(fc);
+      }
 
       const colliderBox = {
         minX: tmpBox.min.x,
@@ -336,8 +402,35 @@ export function hydrateRedesignedMapObstacles({
       placed++;
     }
 
+    // Build 1 static merged mesh per (material, surfaceType) bucket!
+    batchBuckets.forEach((b) => {
+      if (b.pos.length === 0) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(b.nrm, 3));
+      if (b.hasUv && b.uv.length > 0) {
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+      }
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+      if (mergedGeos) mergedGeos.push(geo);
+
+      const mesh = new THREE.Mesh(geo, b.mat);
+      mesh.castShadow = !isLowEnd;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      mesh.userData = { impactSurface: b.surfaceType };
+      mapGroup.add(mesh);
+      wallMeshes.push(mesh);
+    });
+
     if (placed > 0 && typeof syncWasmSolidBoxes === 'function') {
       syncWasmSolidBoxes(solidBoxes);
+    }
+    if (placed > 0 && typeof onHydrated === 'function') {
+      onHydrated(placed);
     }
     return placed;
   });
