@@ -3,7 +3,7 @@
 **Desarrollado por MaxiDev**
 
 **Versión actual:** `v8.1.1`  
-**Jugar en web:** https://juego-de-guerra.vercel.app
+**Jugar en web:** https://vanguard-field.vercel.app
 
 ## Descripción
 

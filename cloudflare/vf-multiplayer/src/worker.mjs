@@ -329,12 +329,12 @@ function isAllowedOrigin(origin, env) {
   if (parsed.pathname !== "/" || parsed.search || parsed.hash) return false;
 
   const normalized = parsed.origin;
-  const allowedList = String(env.ALLOWED_ORIGINS || "https://juego-de-guerra.vercel.app")
+  const allowedList = String(env.ALLOWED_ORIGINS || "https://vanguard-field.vercel.app,https://juego-de-guerra.vercel.app")
     .split(",")
     .map((s) => s.trim())
     .filter((s) => s.startsWith("https://"));
   if (allowedList.includes(normalized)) return true;
-  if (/^juego-de-guerra(-[a-z0-9-]+)?\.vercel\.app$/i.test(parsed.hostname) && !parsed.port) {
+  if (/^(vanguard-field|juego-de-guerra)(-[a-z0-9-]+)?\.vercel\.app$/i.test(parsed.hostname) && !parsed.port) {
     return true;
   }
   if (env.ALLOW_LOCAL_ORIGIN === "true" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
@@ -345,13 +345,13 @@ function isAllowedOrigin(origin, env) {
 
 function getSecurityHeaders(request, env) {
   const origin = request.headers.get("Origin") || "";
-  const allowedList = String(env.ALLOWED_ORIGINS || "https://juego-de-guerra.vercel.app")
+  const allowedList = String(env.ALLOWED_ORIGINS || "https://vanguard-field.vercel.app,https://juego-de-guerra.vercel.app")
     .split(",")
     .map((s) => s.trim())
     .filter((s) => s.startsWith("https://"));
   const allowOrigin = isAllowedOrigin(origin, env)
     ? origin
-    : (allowedList[0] || "https://juego-de-guerra.vercel.app");
+    : (allowedList[0] || "https://vanguard-field.vercel.app");
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -1715,7 +1715,7 @@ function renderVerifyLandingHtml({ ok, title, message, username }) {
     <h1>${safeTitle}</h1>
     ${safeUser ? `<div class="user-pill">Cuenta: ${safeUser}</div>` : ""}
     <p>${safeMsg}</p>
-    <a class="btn" id="vf-return-btn" href="https://juego-de-guerra.vercel.app">VOLVER A VANGUARD FIELD</a>
+    <a class="btn" id="vf-return-btn" href="https://vanguard-field.vercel.app">VOLVER A VANGUARD FIELD</a>
     <div class="foot" id="vf-countdown">Seguridad oficial de Vanguard Field V8.1.1</div>
   </main>
   <script>
@@ -1747,7 +1747,7 @@ function renderVerifyLandingHtml({ ok, title, message, username }) {
         var iv = setInterval(function(){
           sec--;
           if (cd && sec > 0) cd.textContent = 'Redirigiendo al juego en ' + sec + 's...';
-          if (sec <= 0) { clearInterval(iv); window.location.href = 'https://juego-de-guerra.vercel.app'; }
+          if (sec <= 0) { clearInterval(iv); window.location.href = 'https://vanguard-field.vercel.app'; }
         }, 1000);
       }
     })();
